@@ -12,3 +12,4 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 .pytest_cache
+*.db
