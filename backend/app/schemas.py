@@ -46,6 +46,12 @@ class ModuleSummary(BaseModel):
     error_message: Optional[str] = None
 
 
+class PatchBundle(BaseModel):
+    nginx: str
+    apache: str
+    dns: str
+
+
 class ScanResponse(BaseModel):
     scan_id: Optional[int] = None
     domain: str
@@ -57,3 +63,13 @@ class ScanResponse(BaseModel):
     scanned_at: datetime
     module_summary: Dict[str, ModuleSummary]
     findings: List[FindingSchema]
+    patch_bundle: PatchBundle
+
+
+class ScanListItem(BaseModel):
+    scan_id: int
+    domain: str
+    score: int
+    grade: str
+    findings_count: int
+    scanned_at: datetime
