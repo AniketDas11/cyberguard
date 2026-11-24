@@ -11,3 +11,4 @@ frontend/dist/
 .antigravity/
 .DS_Store
 Thumbs.db
+.pytest_cache
