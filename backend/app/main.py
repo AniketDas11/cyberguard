@@ -88,7 +88,9 @@ def _save_scan_to_db(response: ScanResponse) -> int:
         db.refresh(record)
         return record.id
 
-
+def _ensure_utc(dt: datetime) -> datetime:
+    """Attach UTC tzinfo if a DB backend (like SQLite) returns a naive datetime."""
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 def _list_recent_scans(limit: int) -> List[ScanListItem]:
     with SessionLocal() as db:
         rows = (
@@ -105,7 +107,7 @@ def _list_recent_scans(limit: int) -> List[ScanListItem]:
                 score=row.score,
                 grade=row.grade,
                 findings_count=len(row.findings),
-                scanned_at=row.scanned_at,
+                scanned_at=_ensure_utc(row.scanned_at),
             )
             for row in rows
         ]
@@ -144,7 +146,7 @@ def _get_scan_by_id(scan_id: int) -> ScanResponse | None:
             score=row.score,
             grade=row.grade,
             duration_ms=row.duration_ms,
-            scanned_at=row.scanned_at,
+            scanned_at=_ensure_utc(row.scanned_at),
             module_summary={k: ModuleSummary(**v) for k, v in row.module_summary.items()},
             findings=findings,
             patch_bundle=PatchBundle(**row.patch_bundle),
