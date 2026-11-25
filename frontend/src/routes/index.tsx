@@ -1,0 +1,910 @@
+import { createFileRoute } from "@tanstack/react-router";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowDownToLine,
+  CheckCircle2,
+  ChevronDown,
+  CircleAlert,
+  Clock3,
+  Copy,
+  Download,
+  FileText,
+  Globe2,
+  KeyRound,
+  LoaderCircle,
+  LockKeyhole,
+  Network,
+  RefreshCw,
+  ShieldCheck,
+  Wifi,
+  WifiOff,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { canSubmitAudit } from "@/lib/audit-permissions";
+import {
+  ApiError,
+  checkApiHealth,
+  createScan,
+  getRecentScans,
+  getScan,
+  type AuditFinding,
+  type AuditModule,
+  type AuditSeverity,
+  type ModuleSummary,
+  type ScanListItem,
+  type ScanResponse,
+} from "@/lib/api";
+
+export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "CyberGuard MSME | Website Security Audits" },
+      {
+        name: "description",
+        content:
+          "Passive website security audits and practical hardening guidance for small businesses.",
+      },
+      { property: "og:title", content: "CyberGuard MSME | Website Security Audits" },
+      {
+        property: "og:description",
+        content:
+          "Review website security findings, understand business impact, and apply practical hardening guidance.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
+  component: Index,
+});
+
+type ApiStatus = "checking" | "connected" | "offline";
+type SeverityFilter = "ALL" | AuditSeverity;
+type PatchTab = "nginx" | "apache" | "dns";
+
+const modules: Array<{ key: AuditModule; title: string; icon: LucideIcon }> = [
+  { key: "tls", title: "TLS / SSL", icon: LockKeyhole },
+  { key: "headers", title: "HTTP headers", icon: ShieldCheck },
+  { key: "dns", title: "DNS / email", icon: Network },
+  { key: "surface", title: "Surface exposure", icon: Globe2 },
+];
+
+const severityFilters: Array<{ value: SeverityFilter; label: string }> = [
+  { value: "ALL", label: "All" },
+  { value: "CRITICAL", label: "Critical" },
+  { value: "HIGH", label: "High" },
+  { value: "MEDIUM", label: "Medium" },
+  { value: "LOW", label: "Low" },
+];
+
+const severityClasses: Record<AuditSeverity, string> = {
+  CRITICAL: "severity-critical",
+  HIGH: "severity-high",
+  MEDIUM: "severity-medium",
+  LOW: "severity-low",
+  INFO: "severity-info",
+};
+
+const patchTabs: Array<{ value: PatchTab; label: string; file: string }> = [
+  { value: "nginx", label: "Nginx config", file: "nginx.conf" },
+  { value: "apache", label: "Apache .htaccess", file: ".htaccess" },
+  { value: "dns", label: "DNS zone", file: "dns-zone.txt" },
+];
+
+function Index() {
+  const [target, setTarget] = useState("");
+  const [authorized, setAuthorized] = useState(false);
+  const [isScanning, setIsScanning] = useState(false);
+  const [loadingScanId, setLoadingScanId] = useState<number | null>(null);
+  const [apiStatus, setApiStatus] = useState<ApiStatus>("checking");
+  const [audit, setAudit] = useState<ScanResponse | null>(null);
+  const [recentScans, setRecentScans] = useState<ScanListItem[]>([]);
+  const [historyUnavailable, setHistoryUnavailable] = useState(false);
+  const [scanError, setScanError] = useState<ApiError | null>(null);
+  const [filter, setFilter] = useState<SeverityFilter>("ALL");
+  const [patchTab, setPatchTab] = useState<PatchTab>("nginx");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    void checkApiHealth()
+      .then(() => {
+        if (mounted) setApiStatus("connected");
+      })
+      .catch(() => {
+        if (mounted) setApiStatus("offline");
+      });
+    void getRecentScans()
+      .then((items) => {
+        if (mounted) {
+          setRecentScans(items);
+          setHistoryUnavailable(false);
+        }
+      })
+      .catch(() => {
+        if (mounted) setHistoryUnavailable(true);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const visibleFindings = useMemo(() => {
+    if (!audit) return [];
+    return filter === "ALL"
+      ? audit.findings
+      : audit.findings.filter((finding) => finding.severity === filter);
+  }, [audit, filter]);
+
+  async function refreshHistory() {
+    try {
+      const items = await getRecentScans();
+      setRecentScans(items);
+      setHistoryUnavailable(false);
+    } catch {
+      setHistoryUnavailable(true);
+    }
+  }
+
+  async function handleScan(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canSubmitAudit(authorized, target, isScanning)) return;
+
+    const trimmedTarget = target.trim();
+    const scanUrl = /^https?:\/\//i.test(trimmedTarget)
+      ? trimmedTarget
+      : `https://${trimmedTarget}`;
+    setScanError(null);
+    setIsScanning(true);
+    try {
+      const result = await createScan(scanUrl, true);
+      setAudit(result);
+      setFilter("ALL");
+      setPatchTab("nginx");
+      await refreshHistory();
+    } catch (error) {
+      setScanError(
+        error instanceof ApiError
+          ? error
+          : new ApiError("The audit could not be completed. Please try again.", 0),
+      );
+    } finally {
+      setIsScanning(false);
+    }
+  }
+
+  async function openSavedScan(item: ScanListItem) {
+    setLoadingScanId(item.scan_id);
+    setScanError(null);
+    try {
+      setAudit(await getScan(item.scan_id));
+      setFilter("ALL");
+      setPatchTab("nginx");
+    } catch (error) {
+      setScanError(
+        error instanceof ApiError
+          ? error
+          : new ApiError("This saved audit could not be opened.", 0),
+      );
+    } finally {
+      setLoadingScanId(null);
+    }
+  }
+
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(`${label} copied`);
+    } catch {
+      setNotice("Clipboard access is unavailable in this browser.");
+    }
+    window.setTimeout(() => setNotice(""), 2400);
+  }
+
+  function downloadPatch(text: string, filename: string) {
+    const file = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const link = document.createElement("a");
+    const objectUrl = URL.createObjectURL(file);
+    link.href = objectUrl;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(objectUrl);
+  }
+
+  const activePatch = patchTabs.find((item) => item.value === patchTab);
+  const activePatchText = audit?.patch_bundle[patchTab] ?? "";
+
+  return (
+    <div className="min-h-screen bg-background text-foreground">
+      <header className="topbar no-print border-b border-border bg-background">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="grid size-10 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground">
+              <ShieldCheck className="size-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-base font-bold leading-tight">CyberGuard MSME</p>
+              <p className="mt-1 truncate text-xs text-muted-foreground">
+                Passive Website Security &amp; Auto-Remediation Engine
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 sm:gap-3">
+            <ApiConnectionStatus status={apiStatus} />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 gap-2 px-3"
+              onClick={() => window.print()}
+            >
+              <FileText className="size-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Export PDF Report</span>
+              <span className="sm:hidden">Export PDF</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1440px] px-4 pb-12 pt-7 sm:px-6 sm:pt-9 lg:px-8">
+        <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="mb-1 text-xs font-semibold uppercase text-primary">Security workspace</p>
+            <h1 className="text-2xl font-bold sm:text-[28px]">Website audit overview</h1>
+          </div>
+          {audit ? (
+            <p className="text-sm text-muted-foreground">
+              Last audit{" "}
+              <span className="font-medium text-foreground">{formatDate(audit.scanned_at)}</span>
+            </p>
+          ) : null}
+        </div>
+
+        <form
+          className="scan-input mb-6 rounded-md border border-border bg-card p-4 shadow-sm sm:p-5"
+          onSubmit={handleScan}
+        >
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold">Start a security audit</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Passive checks only. An authorized owner must approve each audit.
+              </p>
+            </div>
+            <div className="hidden size-9 shrink-0 place-items-center rounded-md bg-secondary text-primary sm:grid">
+              <Activity className="size-4" aria-hidden="true" />
+            </div>
+          </div>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <label className="relative min-w-0 flex-1">
+              <Globe2
+                className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                type="text"
+                inputMode="url"
+                autoComplete="url"
+                value={target}
+                onChange={(event) => setTarget(event.target.value)}
+                placeholder="Enter domain, e.g. mybakery.in"
+                aria-label="Website domain to audit"
+                className="h-11 pl-10"
+              />
+            </label>
+            <Button
+              type="submit"
+              disabled={!canSubmitAudit(authorized, target, isScanning)}
+              className="h-11 shrink-0 px-5"
+            >
+              {isScanning ? (
+                <>
+                  <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                  Auditing website…
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="size-4" aria-hidden="true" />
+                  Run Security Audit
+                </>
+              )}
+            </Button>
+          </div>
+          <label className="mt-4 flex cursor-pointer items-start gap-2.5 text-sm leading-5 text-muted-foreground">
+            <Checkbox
+              id="audit-authorization"
+              checked={authorized}
+              onCheckedChange={(checked) => setAuthorized(checked === true)}
+              className="mt-0.5"
+            />
+            <span>
+              I own this domain or have explicit written authorization to run passive security
+              checks.
+            </span>
+          </label>
+
+          {scanError ? (
+            <div
+              className="mt-4 flex items-start gap-3 rounded-md border border-severity-high/30 bg-severity-high/5 p-3.5 text-sm"
+              role="alert"
+            >
+              <CircleAlert
+                className="mt-0.5 size-4 shrink-0 text-severity-high"
+                aria-hidden="true"
+              />
+              <div>
+                <p className="font-semibold text-foreground">
+                  {scanError.status === 400 || scanError.status === 403
+                    ? "Audit request was blocked"
+                    : "The audit could not be completed"}
+                </p>
+                <p className="mt-1 break-words text-muted-foreground">{scanError.message}</p>
+              </div>
+            </div>
+          ) : null}
+
+          {isScanning ? <ScanProgress /> : null}
+        </form>
+
+        <div className="workspace-grid grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_310px]">
+          <div className="min-w-0">
+            {audit ? (
+              <AuditReport
+                audit={audit}
+                filter={filter}
+                setFilter={setFilter}
+                findings={visibleFindings}
+                patchTab={patchTab}
+                setPatchTab={setPatchTab}
+                patchTabs={patchTabs}
+                patchText={activePatchText}
+                patchFilename={activePatch?.file ?? "patch.txt"}
+                onCopy={copyText}
+                onDownload={downloadPatch}
+              />
+            ) : (
+              <EmptyState onSelectTarget={setTarget} />
+            )}
+          </div>
+
+          <aside className="audit-sidebar rounded-md border border-border bg-card shadow-sm">
+            <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-4">
+              <div>
+                <h2 className="text-sm font-semibold">Recent audits</h2>
+                <p className="mt-1 text-xs text-muted-foreground">Your latest saved reports</p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-8"
+                aria-label="Refresh recent audits"
+                title="Refresh recent audits"
+                onClick={() => void refreshHistory()}
+              >
+                <RefreshCw className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+            <div className="divide-y divide-border">
+              {recentScans.map((item) => (
+                <Button
+                  key={item.scan_id}
+                  type="button"
+                  variant="ghost"
+                  disabled={loadingScanId === item.scan_id}
+                  onClick={() => void openSavedScan(item)}
+                  className="h-auto w-full justify-start rounded-none px-4 py-3.5 text-left hover:bg-muted/70"
+                >
+                  <div className="flex w-full min-w-0 items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold text-foreground">
+                        {item.domain}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {formatDate(item.scanned_at)}
+                      </p>
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        {item.findings_count} {item.findings_count === 1 ? "finding" : "findings"}
+                      </p>
+                    </div>
+                    <span className={`grade-chip ${scoreClass(item.score)}`}>{item.grade}</span>
+                  </div>
+                </Button>
+              ))}
+              {recentScans.length === 0 ? (
+                <div className="px-4 py-7 text-center">
+                  <Clock3 className="mx-auto size-5 text-muted-foreground" aria-hidden="true" />
+                  <p className="mt-2 text-sm font-medium">No saved audits yet</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Completed reports will appear here.
+                  </p>
+                </div>
+              ) : null}
+              {historyUnavailable ? (
+                <p className="px-4 py-3 text-xs text-severity-high" role="status">
+                  Audit history is unavailable. Check the service connection and refresh.
+                </p>
+              ) : null}
+            </div>
+          </aside>
+        </div>
+      </main>
+
+      {notice ? (
+        <div className="copy-notice" role="status" aria-live="polite">
+          <CheckCircle2 className="size-4" aria-hidden="true" />
+          {notice}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ApiConnectionStatus({ status }: { status: ApiStatus }) {
+  const statusCopy: Record<ApiStatus, string> = {
+    checking: "Checking service",
+    connected: "Service connected",
+    offline: "Service offline",
+  };
+  const Icon = status === "connected" ? Wifi : status === "offline" ? WifiOff : LoaderCircle;
+  return (
+    <div
+      className={`connection-badge connection-${status}`}
+      role="status"
+      aria-label={statusCopy[status]}
+    >
+      <Icon
+        className={`size-3.5 ${status === "checking" ? "animate-spin" : ""}`}
+        aria-hidden="true"
+      />
+      <span className="hidden sm:inline">{statusCopy[status]}</span>
+      <span className="sm:hidden">
+        {status === "connected" ? "Online" : status === "offline" ? "Offline" : "Checking"}
+      </span>
+    </div>
+  );
+}
+
+function ScanProgress() {
+  return (
+    <div
+      className="scan-progress mt-4 rounded-md border border-border bg-muted/45 p-3.5"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="mb-3 flex items-center gap-2 text-sm font-semibold">
+        <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
+        Running four passive checks in parallel
+      </div>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
+        {modules.map(({ key, title }) => (
+          <div key={key} className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="scan-dot" aria-hidden="true" />
+            <span>{title}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function EmptyState({ onSelectTarget }: { onSelectTarget: (value: string) => void }) {
+  const examples = ["example.com", "expired.badssl.com", "github.com"];
+  return (
+    <section className="rounded-md border border-border bg-card p-5 shadow-sm sm:p-7">
+      <div className="flex items-start gap-4">
+        <div className="grid size-11 shrink-0 place-items-center rounded-md bg-secondary text-primary">
+          <ShieldCheck className="size-5" aria-hidden="true" />
+        </div>
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase text-primary">Ready when you are</p>
+          <h2 className="mt-1 text-xl font-bold">A clearer picture of your website’s security.</h2>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
+            Review common website safeguards and get practical fixes in plain language. Each audit
+            is passive and requires the domain owner’s authorization.
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-7 grid gap-4 border-y border-border py-5 sm:grid-cols-2">
+        {modules.map(({ key, title, icon: Icon }) => (
+          <div key={key} className="flex items-start gap-3">
+            <Icon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold">{title}</p>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                {moduleDescription(key)}
+              </p>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="pt-5">
+        <p className="text-xs font-semibold uppercase text-muted-foreground">Try a sample domain</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {examples.map((example) => (
+            <Button
+              key={example}
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onSelectTarget(example)}
+            >
+              <Globe2 className="size-3.5" aria-hidden="true" />
+              {example}
+            </Button>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AuditReport({
+  audit,
+  filter,
+  setFilter,
+  findings,
+  patchTab,
+  setPatchTab,
+  patchTabs: tabs,
+  patchText,
+  patchFilename,
+  onCopy,
+  onDownload,
+}: {
+  audit: ScanResponse;
+  filter: SeverityFilter;
+  setFilter: (filter: SeverityFilter) => void;
+  findings: AuditFinding[];
+  patchTab: PatchTab;
+  setPatchTab: (tab: PatchTab) => void;
+  patchTabs: Array<{ value: PatchTab; label: string; file: string }>;
+  patchText: string;
+  patchFilename: string;
+  onCopy: (text: string, label: string) => void;
+  onDownload: (text: string, filename: string) => void;
+}) {
+  const safeScore = Math.max(0, Math.min(100, audit.score));
+  const circumference = 2 * Math.PI * 43;
+
+  return (
+    <div className="space-y-6">
+      <section className="rounded-md border border-border bg-card p-4 shadow-sm sm:p-5">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+          <div className="flex shrink-0 items-center gap-4">
+            <div className="score-ring-wrap">
+              <svg viewBox="0 0 100 100" className="size-[92px] -rotate-90" aria-hidden="true">
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="43"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="8"
+                  className="text-muted"
+                />
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="43"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="8"
+                  strokeLinecap="round"
+                  strokeDasharray={circumference}
+                  strokeDashoffset={circumference * (1 - safeScore / 100)}
+                  className={scoreClass(safeScore)}
+                />
+              </svg>
+              <div className="score-ring-label">
+                <span className="text-2xl font-bold tabular-nums">{safeScore}</span>
+                <span className="text-[10px] text-muted-foreground">of 100</span>
+              </div>
+            </div>
+            <div>
+              <p className="text-xs font-semibold uppercase text-muted-foreground">
+                Security score
+              </p>
+              <div className="mt-1.5 flex items-center gap-2">
+                <span className={`grade-chip grade-large ${scoreClass(safeScore)}`}>
+                  {audit.grade}
+                </span>
+                <span className="text-sm text-muted-foreground">Grade</span>
+              </div>
+            </div>
+          </div>
+          <div className="min-w-0 flex-1 border-t border-border pt-4 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
+            <p className="break-all text-lg font-bold">{audit.domain}</p>
+            <p className="mt-1 break-all text-sm text-muted-foreground">{audit.normalized_url}</p>
+            <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <Network className="size-3.5" aria-hidden="true" />
+                IP {audit.resolved_ip || "Not resolved"}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Clock3 className="size-3.5" aria-hidden="true" />
+                {new Intl.NumberFormat("en-IN").format(audit.duration_ms)} ms
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Activity className="size-3.5" aria-hidden="true" />
+                {formatDate(audit.scanned_at)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-5 grid grid-cols-2 gap-2 border-t border-border pt-4 sm:grid-cols-4">
+          {modules.map(({ key, title, icon: Icon }) => (
+            <ModuleStatusCard
+              key={key}
+              title={title}
+              icon={Icon}
+              summary={audit.module_summary[key]}
+            />
+          ))}
+        </div>
+      </section>
+
+      <section className="rounded-md border border-border bg-card shadow-sm">
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border px-4 py-4 sm:px-5">
+          <div>
+            <h2 className="text-base font-bold">Findings</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {audit.findings.length} {audit.findings.length === 1 ? "item" : "items"} found in this
+              audit
+            </p>
+          </div>
+          <div
+            className="flex max-w-full flex-wrap gap-1"
+            role="group"
+            aria-label="Filter findings by severity"
+          >
+            {severityFilters.map((item) => (
+              <Button
+                key={item.value}
+                type="button"
+                variant={filter === item.value ? "secondary" : "ghost"}
+                size="sm"
+                aria-pressed={filter === item.value}
+                onClick={() => setFilter(item.value)}
+                className="h-8 px-2.5 text-xs"
+              >
+                {item.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <div className="divide-y divide-border">
+          {findings.map((finding, index) => (
+            <FindingItem key={`${finding.code}-${index}`} finding={finding} onCopy={onCopy} />
+          ))}
+          {findings.length === 0 ? (
+            <div className="px-5 py-9 text-center">
+              <CheckCircle2 className="mx-auto size-6 text-state-ok" aria-hidden="true" />
+              <p className="mt-2 text-sm font-semibold">No findings in this category</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Choose another severity to review the rest of this report.
+              </p>
+            </div>
+          ) : null}
+          {audit.findings.length === 0 ? (
+            <div className="px-5 py-9 text-center">
+              <CheckCircle2 className="mx-auto size-6 text-state-ok" aria-hidden="true" />
+              <p className="mt-2 text-sm font-semibold">No security findings returned</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                The passive checks did not report any issues for this audit.
+              </p>
+            </div>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="rounded-md border border-border bg-card shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-4 sm:px-5">
+          <div>
+            <h2 className="text-base font-bold">Hardening patch bundle</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Configuration suggestions returned for this audit.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!patchText.trim()}
+              onClick={() => void onCopy(patchText, "Patch")}
+            >
+              <Copy className="size-3.5" aria-hidden="true" />
+              Copy patch
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!patchText.trim()}
+              onClick={() => onDownload(patchText, patchFilename)}
+            >
+              <ArrowDownToLine className="size-3.5" aria-hidden="true" />
+              Download
+            </Button>
+          </div>
+        </div>
+        <Tabs
+          value={patchTab}
+          onValueChange={(value) => {
+            if (value === "nginx" || value === "apache" || value === "dns") setPatchTab(value);
+          }}
+          className="p-4 sm:p-5"
+        >
+          <TabsList className="h-auto max-w-full flex-wrap justify-start rounded-md bg-muted/70 p-1">
+            {tabs.map((item) => (
+              <TabsTrigger key={item.value} value={item.value} className="h-8 px-3 text-xs">
+                {item.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {tabs.map((item) => (
+            <TabsContent key={item.value} value={item.value} className="mt-3">
+              <PatchCode text={audit.patch_bundle[item.value]} />
+            </TabsContent>
+          ))}
+        </Tabs>
+      </section>
+    </div>
+  );
+}
+
+function ModuleStatusCard({
+  title,
+  icon: Icon,
+  summary,
+}: {
+  title: string;
+  icon: LucideIcon;
+  summary: ModuleSummary;
+}) {
+  const statusCopy =
+    summary.status === "ok" ? "Passed" : summary.status === "warning" ? "Needs review" : "Error";
+  const statusClass =
+    summary.status === "ok"
+      ? "module-status-ok"
+      : summary.status === "warning"
+        ? "module-status-warning"
+        : "module-status-error";
+  return (
+    <div className="min-w-0 rounded-sm border border-border bg-background px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-xs font-semibold">{title}</span>
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      </div>
+      <p className={`mt-1.5 text-xs font-semibold ${statusClass}`}>{statusCopy}</p>
+      <p className="mt-1 text-[11px] text-muted-foreground">
+        {summary.checks_passed} passed · {summary.checks_failed} failed
+      </p>
+      {summary.error_message ? (
+        <p className="mt-1 break-words text-[11px] text-muted-foreground">
+          {summary.error_message}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function FindingItem({
+  finding,
+  onCopy,
+}: {
+  finding: AuditFinding;
+  onCopy: (text: string, label: string) => void;
+}) {
+  const fixes: Array<{ label: string; key: keyof AuditFinding["remediation"] }> = [
+    { label: "Nginx", key: "nginx" },
+    { label: "Apache", key: "apache" },
+    { label: "DNS", key: "dns" },
+    { label: "General", key: "general" },
+  ];
+  return (
+    <details className="finding-details px-4 py-4 sm:px-5" open>
+      <summary className="flex cursor-pointer list-none items-start gap-3">
+        <span className={`severity-badge mt-0.5 ${severityClasses[finding.severity]}`}>
+          {finding.severity}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold">{finding.title}</span>
+          <span className="mt-1 block text-xs text-muted-foreground">
+            {finding.module} · {finding.code}
+          </span>
+        </span>
+        <ChevronDown
+          className="mt-1 size-4 shrink-0 text-muted-foreground transition-transform"
+          aria-hidden="true"
+        />
+      </summary>
+      <div className="finding-content ml-0 mt-4 space-y-4 sm:ml-[74px]">
+        <div className={`impact-copy ${severityClasses[finding.severity]}`}>
+          <p className="text-[11px] font-bold uppercase">Business impact</p>
+          <p className="mt-1.5 text-sm leading-6 text-foreground">{finding.business_impact}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <span className="metadata-chip">{finding.cwe_id}</span>
+          <span className="metadata-chip">{finding.owasp_category}</span>
+        </div>
+        <div>
+          <p className="mb-2 text-xs font-semibold">Technical evidence</p>
+          <pre className="code-block whitespace-pre-wrap break-words">
+            {finding.technical_detail}
+          </pre>
+        </div>
+        <div>
+          <p className="mb-2 text-xs font-semibold">Suggested fixes</p>
+          <div className="space-y-3">
+            {fixes.map(({ label, key }) => {
+              const snippet = finding.remediation[key];
+              if (typeof snippet !== "string" || !snippet.trim()) return null;
+              return (
+                <div key={key} className="min-w-0">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-muted-foreground">{label}</p>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => void onCopy(snippet, `${label} fix`)}
+                    >
+                      <Copy className="size-3" aria-hidden="true" />
+                      Copy
+                    </Button>
+                  </div>
+                  <PatchCode text={snippet} compact />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </details>
+  );
+}
+
+function PatchCode({ text, compact = false }: { text: string; compact?: boolean }) {
+  return (
+    <pre className={`code-block ${compact ? "code-block-compact" : ""}`}>
+      <code>{text.trim() || "No patch content was returned for this configuration."}</code>
+    </pre>
+  );
+}
+
+function moduleDescription(key: AuditModule) {
+  const descriptions: Record<AuditModule, string> = {
+    tls: "Checks encrypted connections and certificate configuration.",
+    headers: "Reviews browser-facing protections on website responses.",
+    dns: "Looks at DNS and email domain safeguards.",
+    surface: "Checks for commonly exposed public services.",
+  };
+  return descriptions[key];
+}
+
+function scoreClass(score: number) {
+  if (score >= 85) return "score-good";
+  if (score >= 70) return "score-watch";
+  return "score-needs-work";
+}
+
+function formatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
