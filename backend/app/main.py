@@ -3,24 +3,29 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import os
 from typing import List
-from fastapi import FastAPI, HTTPException, Query, status
+from urllib.parse import urlparse
+
+from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+import httpx
 from sqlalchemy import desc
 from sqlalchemy.orm import selectinload
-from urllib.parse import urlparse
-import httpx
-from app.engine.link_checker import analyze_citizen_link
+
 from app.database import SessionLocal, init_db
+from app.engine.link_checker import analyze_citizen_link_live
 from app.engine.remediator import enrich_and_generate_patches
 from app.engine.scorer import calculate_score, sort_findings
-from app.models import FindingRecord, ScanRecord
+from app.models import FindingRecord, ScanRecord, UserActivityRecord, UserRecord
 from app.scanners.orchestrator import run_all_scanners
 from app.schemas import (
+    AuthResponse,
     FindingSchema,
     LinkCheckRequest,
     LinkCheckResponse,
+    LoginRequest,
     ModuleSummary,
     PatchBundle,
+    RegisterRequest,
     RemediateRequest,
     RemediateResponse,
     RemediationSnippets,
@@ -29,21 +34,34 @@ from app.schemas import (
     ScanRequest,
     ScanResponse,
     Severity,
+    UserActivityItem,
+    UserActivitySummary,
+    UserProfile,
+)
+from app.security.auth import (
+    create_access_token,
+    get_current_user,
+    get_optional_current_user,
+    hash_password,
+    log_user_activity,
+    seed_demo_users,
+    verify_password,
 )
 from app.security.ssrf_guard import SSRFError, validate_target_url
-from app.engine.link_checker import analyze_citizen_link_live
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Initialize database tables once when the server boots."""
+    """Initialize database tables and seed demo accounts once when the server boots."""
     await asyncio.to_thread(init_db)
+    await asyncio.to_thread(seed_demo_users)
     yield
 
 
 app = FastAPI(
     title="CyberGuard MSME API",
-    description="Passive website security auditing and deterministic remediation engine for MSMEs.",
-    version="0.2.0",
+    description="Passive website security auditing, citizen link shield, and permissioned remediation engine.",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
@@ -95,9 +113,22 @@ def _save_scan_to_db(response: ScanResponse) -> int:
         db.refresh(record)
         return record.id
 
+
 def _ensure_utc(dt: datetime) -> datetime:
     """Attach UTC tzinfo if a DB backend (like SQLite) returns a naive datetime."""
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def _to_user_profile(user: UserRecord) -> UserProfile:
+    return UserProfile(
+        id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        role=user.role,
+        created_at=_ensure_utc(user.created_at),
+    )
+
+
 def _list_recent_scans(limit: int) -> List[ScanListItem]:
     with SessionLocal() as db:
         rows = (
@@ -163,13 +194,14 @@ def _get_scan_by_id(scan_id: int) -> ScanResponse | None:
 @app.get("/health", tags=["System"])
 async def health_check():
     """Lightweight liveness probe used by Render and pre-demo warm-up checks."""
-    return {"status": "ok", "service": "cyberguard-msme-api", "version": "0.2.0"}
+    return {"status": "ok", "service": "cyberguard-msme-api", "version": "0.3.0"}
 
 
-@app.post("/api/v1/check-link", response_model=LinkCheckResponse, tags=["Citizen Shield"])
-async def check_citizen_link(payload: LinkCheckRequest):
-    """Dynamic zero-execution phishing, homoglyph, RDAP domain-age, DNS, TLS, and SSRF-safe link analyzer."""
-    return await analyze_citizen_link_live(payload.url)
+@app.post("/api/v1/scan", response_model=ScanResponse, tags=["Audits"])
+async def run_security_scan(
+    payload: ScanRequest,
+    current_user: UserRecord | None = Depends(get_optional_current_user),
+):
     """Execute a full 4-module passive security audit, calculate risk score, generate patches, and persist."""
     if not payload.authorized:
         raise HTTPException(
@@ -209,8 +241,17 @@ async def check_citizen_link(payload: LinkCheckRequest):
         patch_bundle=patch_bundle,
     )
 
-    # 5. Persist scan history off the event loop
+    # 5. Persist scan history and log user activity off the event loop
     scan_id = await asyncio.to_thread(_save_scan_to_db, response)
+    await asyncio.to_thread(
+        log_user_activity,
+        current_user.id if current_user else None,
+        "ENTERPRISE_SCAN",
+        target.hostname,
+        f"Grade {grade}",
+        score,
+        f"Audited {target.normalized_url} ({len(enriched_findings)} findings)",
+    )
     return response.model_copy(update={"scan_id": scan_id})
 
 
@@ -230,19 +271,43 @@ async def get_scan_detail(scan_id: int):
             detail=f"Scan #{scan_id} not found.",
         )
     return result
+
+
 @app.post("/api/v1/check-link", response_model=LinkCheckResponse, tags=["Citizen Shield"])
-async def check_citizen_link(payload: LinkCheckRequest):
-    """Zero-touch static phishing, lookalike, Punycode, and self-defense link analyzer for everyday users."""
-    return analyze_citizen_link(payload.url)
+async def check_citizen_link(
+    payload: LinkCheckRequest,
+    current_user: UserRecord | None = Depends(get_optional_current_user),
+):
+    """Dynamic zero-execution phishing, homoglyph, RDAP domain-age, DNS, TLS, and SSRF-safe link analyzer."""
+    result = await analyze_citizen_link_live(payload.url)
+    await asyncio.to_thread(
+        log_user_activity,
+        current_user.id if current_user else None,
+        "LINK_CHECK",
+        payload.url,
+        result.verdict,
+        result.risk_score,
+        result.summary,
+    )
+    return result
 
 
 @app.post("/api/v1/remediate", response_model=RemediateResponse, tags=["Enterprise Auto-Fix"])
-async def remediate_target(payload: RemediateRequest):
+async def remediate_target(
+    payload: RemediateRequest,
+    current_user: UserRecord | None = Depends(get_optional_current_user),
+):
     """Apply owner-approved server patches via the target's CyberGuard Agent and run an instant verification scan."""
     if not payload.approved:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Explicit enterprise owner permission is required before modifying any remote server.",
+        )
+
+    if current_user and current_user.role != "enterprise":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Role-based access denied: Remote auto-remediation requires an Enterprise account.",
         )
 
     try:
@@ -252,13 +317,14 @@ async def remediate_target(payload: RemediateRequest):
 
     parsed = urlparse(target.normalized_url)
     agent_endpoint = f"{parsed.scheme}://{parsed.netloc}/_cyberguard/apply-patch"
+    approver = f"{current_user.full_name} ({current_user.email})" if current_user else payload.approved_by
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             agent_resp = await client.post(
                 agent_endpoint,
                 headers={"X-CyberGuard-Agent-Key": payload.agent_key},
-                json={"patches": payload.patches, "approved_by": payload.approved_by},
+                json={"patches": payload.patches, "approved_by": approver},
             )
     except httpx.RequestError as exc:
         raise HTTPException(
@@ -308,6 +374,17 @@ async def remediate_target(payload: RemediateRequest):
     scan_id = await asyncio.to_thread(_save_scan_to_db, verified)
     verified = verified.model_copy(update={"scan_id": scan_id})
 
+    applied_patches = agent_data.get("applied_patches", payload.patches)
+    await asyncio.to_thread(
+        log_user_activity,
+        current_user.id if current_user else None,
+        "REMOTE_PATCH",
+        target.hostname,
+        f"Grade {verified.grade}",
+        verified.score,
+        f"Patched {len(applied_patches)} controls ({payload.before_score} -> {verified.score})",
+    )
+
     manual_notes = [
         f"{f.code}: {f.title} (requires DNS registrar or TLS provider update)"
         for f in verified.findings
@@ -317,7 +394,7 @@ async def remediate_target(payload: RemediateRequest):
     return RemediateResponse(
         domain=target.hostname,
         status="patched_and_verified",
-        applied_patches=agent_data.get("applied_patches", payload.patches),
+        applied_patches=applied_patches,
         manual_only_notes=manual_notes,
         agent_timestamp=agent_data.get("timestamp", datetime.now(timezone.utc).isoformat()),
         before_score=payload.before_score,
@@ -327,12 +404,21 @@ async def remediate_target(payload: RemediateRequest):
 
 
 @app.post("/api/v1/rollback", response_model=ScanResponse, tags=["Enterprise Auto-Fix"])
-async def rollback_target(payload: RollbackRequest):
+async def rollback_target(
+    payload: RollbackRequest,
+    current_user: UserRecord | None = Depends(get_optional_current_user),
+):
     """Roll back remote agent patches to pre-patch state and return a fresh verification scan."""
     if not payload.approved:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Explicit confirmation is required to roll back remote server settings.",
+        )
+
+    if current_user and current_user.role != "enterprise":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Role-based access denied: Remote rollback requires an Enterprise account.",
         )
 
     try:
@@ -384,4 +470,96 @@ async def rollback_target(payload: RollbackRequest):
         patch_bundle=patch_bundle,
     )
     scan_id = await asyncio.to_thread(_save_scan_to_db, verified)
-    return verified.model_copy(update={"scan_id": scan_id})
+    verified = verified.model_copy(update={"scan_id": scan_id})
+
+    await asyncio.to_thread(
+        log_user_activity,
+        current_user.id if current_user else None,
+        "REMOTE_ROLLBACK",
+        target.hostname,
+        f"Grade {verified.grade}",
+        verified.score,
+        "Rolled back remote server patches to pre-patch state",
+    )
+    return verified
+
+
+@app.post("/api/v1/auth/register", response_model=AuthResponse, status_code=201, tags=["Auth"])
+async def register_user(payload: RegisterRequest):
+    normalized_email = payload.email.strip().lower()
+    if "@" not in normalized_email or "." not in normalized_email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+
+    def _create() -> UserRecord:
+        with SessionLocal() as db:
+            if db.query(UserRecord).filter(UserRecord.email == normalized_email).first():
+                raise HTTPException(status_code=409, detail="An account with this email already exists.")
+            user = UserRecord(
+                email=normalized_email,
+                full_name=payload.full_name.strip(),
+                password_hash=hash_password(payload.password),
+                role=payload.role,
+                created_at=datetime.now(timezone.utc),
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            return user
+
+    user = await asyncio.to_thread(_create)
+    return AuthResponse(access_token=create_access_token(user), user=_to_user_profile(user))
+
+
+@app.post("/api/v1/auth/login", response_model=AuthResponse, tags=["Auth"])
+async def login_user(payload: LoginRequest):
+    normalized_email = payload.email.strip().lower()
+
+    def _authenticate() -> UserRecord:
+        with SessionLocal() as db:
+            user = db.query(UserRecord).filter(UserRecord.email == normalized_email).first()
+            if not user or not verify_password(payload.password, user.password_hash):
+                raise HTTPException(status_code=401, detail="Invalid email or password.")
+            return user
+
+    user = await asyncio.to_thread(_authenticate)
+    return AuthResponse(access_token=create_access_token(user), user=_to_user_profile(user))
+
+
+@app.get("/api/v1/auth/me", response_model=UserProfile, tags=["Auth"])
+async def get_me(current_user: UserRecord = Depends(get_current_user)):
+    return _to_user_profile(current_user)
+
+
+@app.get("/api/v1/auth/activity", response_model=UserActivitySummary, tags=["Auth"])
+async def get_my_activity(current_user: UserRecord = Depends(get_current_user)):
+    def _fetch():
+        with SessionLocal() as db:
+            return (
+                db.query(UserActivityRecord)
+                .filter(UserActivityRecord.user_id == current_user.id)
+                .order_by(UserActivityRecord.created_at.desc())
+                .limit(25)
+                .all()
+            )
+
+    rows = await asyncio.to_thread(_fetch)
+    items = [
+        UserActivityItem(
+            id=r.id,
+            action_type=r.action_type,
+            target=r.target,
+            verdict_or_grade=r.verdict_or_grade,
+            score=r.score,
+            detail=r.detail,
+            created_at=_ensure_utc(r.created_at),
+        )
+        for r in rows
+    ]
+    return UserActivitySummary(
+        user=_to_user_profile(current_user),
+        total_actions=len(items),
+        link_checks_count=sum(1 for i in items if i.action_type == "LINK_CHECK"),
+        enterprise_scans_count=sum(1 for i in items if i.action_type == "ENTERPRISE_SCAN"),
+        remote_patches_count=sum(1 for i in items if i.action_type == "REMOTE_PATCH"),
+       recent_activities=items,
+    )

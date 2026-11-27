@@ -139,3 +139,46 @@ class RollbackRequest(BaseModel):
     url: str = Field(..., min_length=3, max_length=2048)
     agent_key: str = Field(..., min_length=4, max_length=256)
     approved: bool = Field(...)
+class RegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    full_name: str = Field(..., min_length=2, max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+    role: str = Field(default="citizen", pattern="^(citizen|enterprise)$")
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class UserProfile(BaseModel):
+    id: int
+    email: str
+    full_name: str
+    role: str
+    created_at: datetime
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserProfile
+
+
+class UserActivityItem(BaseModel):
+    id: int
+    action_type: str
+    target: str
+    verdict_or_grade: str
+    score: Optional[int] = None
+    detail: str
+    created_at: datetime
+
+
+class UserActivitySummary(BaseModel):
+    user: UserProfile
+    total_actions: int
+    link_checks_count: int
+    enterprise_scans_count: int
+    remote_patches_count: int
+    recent_activities: List[UserActivityItem]

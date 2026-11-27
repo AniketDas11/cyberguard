@@ -58,6 +58,44 @@ export type ScanListItem = {
   scanned_at: string;
 };
 
+export const AUTH_TOKEN_KEY = "cyberguard_token";
+
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAuthToken(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function buildAuthHeaders(extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  const token = getAuthToken();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  return headers;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -71,7 +109,10 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, init);
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: buildAuthHeaders(init?.headers),
+    });
   } catch {
     throw new ApiError("Could not reach the audit service. Check the connection and try again.", 0);
   }
@@ -123,6 +164,8 @@ export function createScan(url: string, authorized: boolean): Promise<ScanRespon
     body: JSON.stringify({ url, authorized }),
   });
 }
+
+export const runScan = createScan;
 
 export function getRecentScans(): Promise<ScanListItem[]> {
   return request<ScanListItem[]>("/api/v1/scans?limit=10");
@@ -201,7 +244,7 @@ const DUAL_MODE_API_BASE =
 export async function checkCitizenLink(url: string): Promise<LinkCheckResponse> {
   const res = await fetch(`${DUAL_MODE_API_BASE}/api/v1/check-link`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ url }),
   });
   if (!res.ok) {
@@ -216,7 +259,7 @@ export async function applyRemoteRemediation(
 ): Promise<RemediateResponse> {
   const res = await fetch(`${DUAL_MODE_API_BASE}/api/v1/remediate`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
@@ -231,7 +274,7 @@ export async function rollbackRemoteRemediation(
 ): Promise<ScanResponse> {
   const res = await fetch(`${DUAL_MODE_API_BASE}/api/v1/rollback`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
@@ -239,4 +282,79 @@ export async function rollbackRemoteRemediation(
     throw new Error(err.detail || `Rollback failed (${res.status})`);
   }
   return res.json();
+}
+
+export type UserRole = "citizen" | "enterprise";
+
+export interface RegisterRequest {
+  email: string;
+  full_name: string;
+  password: string;
+  role: UserRole;
+}
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface UserProfile {
+  id: number;
+  email: string;
+  full_name: string;
+  role: UserRole;
+  created_at: string;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  token_type: string;
+  user: UserProfile;
+}
+
+export interface UserActivityItem {
+  id: number;
+  action_type: string;
+  target: string;
+  verdict_or_grade: string;
+  score: number | null;
+  detail: string;
+  created_at: string;
+}
+
+export interface UserActivitySummary {
+  user: UserProfile;
+  total_actions: number;
+  link_checks_count: number;
+  enterprise_scans_count: number;
+  remote_patches_count: number;
+  recent_activities: UserActivityItem[];
+}
+
+export async function registerUser(payload: RegisterRequest): Promise<AuthResponse> {
+  const data = await request<AuthResponse>("/api/v1/auth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  setAuthToken(data.access_token);
+  return data;
+}
+
+export async function loginUser(payload: LoginRequest): Promise<AuthResponse> {
+  const data = await request<AuthResponse>("/api/v1/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  setAuthToken(data.access_token);
+  return data;
+}
+
+export function getCurrentUser(): Promise<UserProfile> {
+  return request<UserProfile>("/api/v1/auth/me");
+}
+
+export function getUserActivity(): Promise<UserActivitySummary> {
+  return request<UserActivitySummary>("/api/v1/auth/activity");
 }
