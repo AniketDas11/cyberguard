@@ -213,6 +213,93 @@ export const CitizenLinkShield: React.FC = () => {
                         </div>
                     )}
 
+                    {result.live_telemetry && (
+                        <div className="mt-4 rounded-lg border border-slate-200 bg-white p-4 text-slate-900">
+                            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                Live Intelligence Telemetry
+                            </div>
+                            <div className="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                <div className="rounded-md border border-slate-100 bg-slate-50 p-3">
+                                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                        DNS Status
+                                    </div>
+                                    <div
+                                        className={`mt-1 text-sm font-semibold ${
+                                            result.live_telemetry.dns_resolved === true
+                                                ? "text-emerald-700"
+                                                : result.live_telemetry.dns_resolved === false
+                                                  ? "text-red-700"
+                                                  : "text-slate-600"
+                                        }`}
+                                    >
+                                        {result.live_telemetry.dns_resolved === true
+                                            ? "Resolved"
+                                            : result.live_telemetry.dns_resolved === false
+                                              ? "Unresolved"
+                                              : "Unavailable"}
+                                    </div>
+                                </div>
+
+                                <div className="rounded-md border border-slate-100 bg-slate-50 p-3">
+                                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                        Domain Age (RDAP)
+                                    </div>
+                                    <div className="mt-1 text-sm font-semibold text-slate-900">
+                                        {result.live_telemetry.domain_age_days !== null &&
+                                        result.live_telemetry.domain_age_days !== undefined
+                                            ? result.live_telemetry.registered_on
+                                                ? `${result.live_telemetry.domain_age_days} days (since ${result.live_telemetry.registered_on})`
+                                                : `${result.live_telemetry.domain_age_days} days`
+                                            : "Unavailable"}
+                                    </div>
+                                </div>
+
+                                <div className="rounded-md border border-slate-100 bg-slate-50 p-3">
+                                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                        TLS Certificate
+                                    </div>
+                                    <div
+                                        className={`mt-1 break-words text-sm font-semibold ${
+                                            result.live_telemetry.tls_valid === true
+                                                ? "text-emerald-700"
+                                                : result.live_telemetry.tls_valid === false
+                                                  ? "text-red-700"
+                                                  : "text-amber-700"
+                                        }`}
+                                    >
+                                        {result.live_telemetry.tls_valid === true
+                                            ? result.live_telemetry.tls_issuer
+                                                ? `Valid — ${result.live_telemetry.tls_issuer}`
+                                                : "Valid"
+                                            : result.live_telemetry.tls_valid === false
+                                              ? "Invalid"
+                                              : "No HTTPS"}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {result.live_telemetry.redirect_chain.length > 1 && (
+                                <div className="mt-3 rounded-md border border-slate-100 bg-slate-50 p-3">
+                                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                                        Redirect Path ({result.live_telemetry.redirect_chain.length} hops)
+                                    </div>
+                                    <ol className="mt-1.5 space-y-1 text-xs text-slate-700">
+                                        {result.live_telemetry.redirect_chain.map((hop, idx) => (
+                                            <li key={`${hop}-${idx}`} className="flex items-start gap-2 break-all">
+                                                <span className="shrink-0 font-mono text-[11px] font-semibold text-slate-400">
+                                                    {idx + 1}.
+                                                </span>
+                                                <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800">
+                                                    {hop}
+                                                </code>
+                                            </li>
+                                        ))}
+                                    </ol>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
                     {result.signals.length > 0 && (
                         <div className="mt-4 space-y-2">
                             <div
@@ -235,6 +322,19 @@ export const CitizenLinkShield: React.FC = () => {
                                     <p className="mt-1 text-xs text-slate-600">{sig.detail}</p>
                                 </div>
                             ))}
+                        </div>
+                    )}
+
+                    {result.recommendations && result.recommendations.length > 0 && (
+                        <div className="mt-4 rounded-lg border border-slate-200 bg-white p-4 text-slate-900">
+                            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                Recommended Action
+                            </div>
+                            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-relaxed text-slate-700">
+                                {result.recommendations.map((rec, idx) => (
+                                    <li key={idx}>{rec}</li>
+                                ))}
+                            </ul>
                         </div>
                     )}
                 </div>

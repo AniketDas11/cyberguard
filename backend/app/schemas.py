@@ -91,6 +91,16 @@ class LinkSignal(BaseModel):
     detail: str
 
 
+class LiveLinkTelemetry(BaseModel):
+    dns_resolved: Optional[bool] = None
+    domain_age_days: Optional[int] = None
+    registered_on: Optional[str] = None
+    tls_valid: Optional[bool] = None
+    tls_issuer: Optional[str] = None
+    redirect_chain: List[str] = Field(default_factory=list)
+    final_url: Optional[str] = None
+
+
 class LinkCheckResponse(BaseModel):
     input_url: str
     normalized_host: str
@@ -102,7 +112,8 @@ class LinkCheckResponse(BaseModel):
     official_domain: Optional[str] = None
     character_diffs: List[CharacterDiff]
     signals: List[LinkSignal]
-
+    live_telemetry: Optional[LiveLinkTelemetry] = None
+    recommendations: List[str] = Field(default_factory=list)
 
 class RemediateRequest(BaseModel):
     url: str = Field(..., min_length=3, max_length=2048)

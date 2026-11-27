@@ -31,7 +31,7 @@ from app.schemas import (
     Severity,
 )
 from app.security.ssrf_guard import SSRFError, validate_target_url
-
+from app.engine.link_checker import analyze_citizen_link_live
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -166,8 +166,10 @@ async def health_check():
     return {"status": "ok", "service": "cyberguard-msme-api", "version": "0.2.0"}
 
 
-@app.post("/api/v1/scan", response_model=ScanResponse, tags=["Audits"])
-async def run_security_scan(payload: ScanRequest):
+@app.post("/api/v1/check-link", response_model=LinkCheckResponse, tags=["Citizen Shield"])
+async def check_citizen_link(payload: LinkCheckRequest):
+    """Dynamic zero-execution phishing, homoglyph, RDAP domain-age, DNS, TLS, and SSRF-safe link analyzer."""
+    return await analyze_citizen_link_live(payload.url)
     """Execute a full 4-module passive security audit, calculate risk score, generate patches, and persist."""
     if not payload.authorized:
         raise HTTPException(

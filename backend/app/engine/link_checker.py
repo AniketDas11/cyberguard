@@ -3,7 +3,16 @@ import re
 import unicodedata
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
+import asyncio
+from datetime import datetime, timezone
+import socket
+import ssl
+from urllib.parse import urljoin
+import dns.resolver
+import httpx
 
+from app.schemas import LiveLinkTelemetry
+from app.security.ssrf_guard import SSRFError, validate_target_url
 from app.schemas import CharacterDiff, LinkCheckResponse, LinkSignal
 
 # Curated registry of high-target Indian banking/gov/UPI and global brands
@@ -624,4 +633,292 @@ def analyze_citizen_link(raw_url: str) -> LinkCheckResponse:
         official_domain=official_domain,
         character_diffs=char_diffs,
         signals=signals,
+    )
+def _build_recommendations(
+    verdict: str,
+    matched_brand: Optional[str],
+    official_domain: Optional[str],
+    telemetry: Optional[LiveLinkTelemetry],
+) -> List[str]:
+    recs: List[str] = []
+    if verdict == "BLOCKED":
+        return [
+            "Do not open, copy, or run this link — it targets a local/internal system or contains an executable script scheme.",
+            "Report the message as malicious if it arrived via email, SMS, or WhatsApp.",
+        ]
+
+    if verdict == "DANGEROUS":
+        recs.append("Do NOT click this link, enter passwords, or share any OTP/KYC details.")
+        if matched_brand and official_domain:
+            recs.append(
+                f"To access {matched_brand} safely, close this message and type https://{official_domain} manually in your browser."
+            )
+        if telemetry and telemetry.domain_age_days is not None and telemetry.domain_age_days < 30:
+            recs.append(
+                f"This domain was registered only {telemetry.domain_age_days} day(s) ago — a strong indicator of a throwaway scam site."
+            )
+        recs.append("Block the sender and report suspected Indian cyber fraud at cybercrime.gov.in or helpline 1930.")
+    elif verdict == "SUSPICIOUS":
+        recs.append("Avoid signing in or entering financial details until you independently confirm the sender.")
+        if official_domain:
+            recs.append(f"Prefer navigating directly to https://{official_domain} instead of following emailed links.")
+        if telemetry and telemetry.tls_valid is False:
+            recs.append("The site failed HTTPS certificate validation — never transmit sensitive data over an untrusted connection.")
+    else:
+        recs.append("No phishing, homoglyph, or high-risk domain indicators were detected.")
+        recs.append("Still verify the browser address bar shows HTTPS and the exact domain before entering credentials.")
+    return recs
+
+
+async def _unshorten_safely(start_url: str, max_hops: int = 4) -> Tuple[str, List[str], Optional[str]]:
+    """Follow HEAD redirects safely while checking every hop with ssrf_guard."""
+    chain: List[str] = [start_url]
+    current = start_url
+
+    async with httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=httpx.Timeout(3.5, connect=2.5),
+        headers={"User-Agent": "CyberGuard-LinkShield/1.0"},
+    ) as client:
+        for _ in range(max_hops):
+            try:
+                await asyncio.to_thread(validate_target_url, current)
+            except SSRFError as exc:
+                return current, chain, str(exc)
+
+            try:
+                resp = await client.head(current)
+            except httpx.HTTPError:
+                break
+
+            if resp.status_code in {301, 302, 303, 307, 308} and "location" in resp.headers:
+                next_url = urljoin(current, resp.headers["location"].strip())
+                try:
+                    await asyncio.to_thread(validate_target_url, next_url)
+                except SSRFError as exc:
+                    chain.append(next_url)
+                    return next_url, chain, f"Redirect attempted to pivot to a blocked target: {exc}"
+                chain.append(next_url)
+                current = next_url
+            else:
+                break
+
+    return current, chain, None
+
+
+def _sync_dns_check(hostname: str) -> bool:
+    resolver = dns.resolver.Resolver()
+    resolver.lifetime = 2.5
+    resolver.timeout = 2.0
+    for rtype in ("A", "AAAA"):
+        try:
+            answers = resolver.resolve(hostname, rtype)
+            if answers:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _fetch_rdap_age(reg_domain: str) -> Tuple[Optional[int], Optional[str]]:
+    """Query public RDAP bootstrap (RFC 9083) to compute live domain age in days."""
+    try:
+        ascii_domain = reg_domain.encode("idna").decode("ascii")
+    except UnicodeError:
+        return None, None
+
+    url = f"https://rdap.org/domain/{ascii_domain}"
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=httpx.Timeout(4.0, connect=2.5),
+            headers={"Accept": "application/rdap+json", "User-Agent": "CyberGuard-LinkShield/1.0"},
+        ) as client:
+            resp = await client.get(url)
+            if resp.status_code != 200:
+                return None, None
+            data = resp.json()
+    except Exception:
+        return None, None
+
+    for event in data.get("events", []):
+        if str(event.get("eventAction", "")).lower() == "registration":
+            raw_date = str(event.get("eventDate", "")).strip()
+            if not raw_date:
+                continue
+            try:
+                dt = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                age_days = max(0, (datetime.now(timezone.utc) - dt).days)
+                return age_days, dt.strftime("%Y-%m-%d")
+            except ValueError:
+                continue
+    return None, None
+
+
+def _sync_tls_check(hostname: str) -> Tuple[Optional[bool], Optional[str]]:
+    """Perform a zero-body TLS handshake on port 443 to inspect certificate trust."""
+    ctx = ssl.create_default_context()
+    try:
+        with socket.create_connection((hostname, 443), timeout=3.0) as raw_sock:
+            with ctx.wrap_socket(raw_sock, server_hostname=hostname) as tls_sock:
+                cert = tls_sock.getpeercert() or {}
+                issuer_parts = dict(x[0] for x in cert.get("issuer", []))
+                issuer = issuer_parts.get("organizationName") or issuer_parts.get("commonName") or "Trusted CA"
+                return True, str(issuer)
+    except ssl.SSLCertVerificationError:
+        return False, "Untrusted / Mismatched / Expired Certificate"
+    except Exception:
+        return None, None
+
+
+async def analyze_citizen_link_live(raw_url: str) -> LinkCheckResponse:
+    """Full dynamic link analysis: static + SSRF-safe redirects + RDAP age + live DNS + TLS."""
+    base_result = analyze_citizen_link(raw_url)
+    if base_result.verdict == "BLOCKED":
+        return base_result.model_copy(
+            update={"recommendations": _build_recommendations("BLOCKED", None, None, None)}
+        )
+
+    cleaned = raw_url.strip()
+    start_url = cleaned if re.match(r"^https?://", cleaned, re.IGNORECASE) else f"https://{cleaned}"
+
+    final_url, redirect_chain, redirect_block_err = await _unshorten_safely(start_url)
+    if redirect_block_err:
+        blocked = _blocked_response(raw_url, redirect_block_err, "REDIRECT_SSRF_BLOCKED")
+        return blocked.model_copy(
+            update={
+                "live_telemetry": LiveLinkTelemetry(redirect_chain=redirect_chain, final_url=final_url),
+                "recommendations": _build_recommendations("BLOCKED", None, None, None),
+            }
+        )
+
+    # If redirected to a different destination, re-run static phishing analysis on the final URL too
+    active_result = base_result
+    signals = list(base_result.signals)
+    risk_score = base_result.risk_score
+
+    if len(redirect_chain) > 1 and final_url != start_url:
+        final_static = analyze_citizen_link(final_url)
+        if final_static.verdict == "BLOCKED":
+            return final_static.model_copy(
+                update={
+                    "live_telemetry": LiveLinkTelemetry(redirect_chain=redirect_chain, final_url=final_url),
+                    "recommendations": _build_recommendations("BLOCKED", None, None, None),
+                }
+            )
+        final_host = urlparse(final_url).hostname or ""
+        if final_host.lower() != base_result.normalized_host.lower():
+            signals.append(
+                LinkSignal(
+                    code="CROSS_DOMAIN_REDIRECT",
+                    severity="MEDIUM",
+                    title="Link Redirects to a Different Domain",
+                    detail=f"Original host '{base_result.normalized_host}' redirects through {len(redirect_chain) - 1} hop(s) to '{final_host}'.",
+                )
+            )
+            risk_score += 15
+        if final_static.risk_score > risk_score:
+            active_result = final_static
+            risk_score = max(risk_score, final_static.risk_score)
+            existing_codes = {s.code for s in signals}
+            for sig in final_static.signals:
+                if sig.code not in existing_codes:
+                    signals.append(sig)
+
+    target_host = active_result.normalized_host
+    reg_domain, _, _ = _extract_registrable_parts(target_host)
+
+    # Run DNS, RDAP domain age, and TLS checks concurrently
+    dns_resolved, (age_days, registered_on), (tls_valid, tls_issuer) = await asyncio.gather(
+        asyncio.to_thread(_sync_dns_check, target_host),
+        _fetch_rdap_age(reg_domain),
+        asyncio.to_thread(_sync_tls_check, target_host),
+    )
+
+    # Score live threat signals (skip age penalty for already-verified official domains)
+    is_verified_official = active_result.verdict == "SAFE" and active_result.matched_brand is not None
+
+    if dns_resolved is False:
+        signals.append(
+            LinkSignal(
+                code="DNS_UNRESOLVED",
+                severity="MEDIUM",
+                title="Domain Does Not Resolve in Live DNS",
+                detail=f"'{target_host}' has no active A/AAAA DNS records (it may be fake, unregistered, or already taken down).",
+            )
+        )
+        if not is_verified_official:
+            risk_score += 20
+
+    if age_days is not None and not is_verified_official:
+        if age_days < 30:
+            risk_score += 35
+            signals.append(
+                LinkSignal(
+                    code="NEWLY_REGISTERED_DOMAIN",
+                    severity="HIGH",
+                    title=f"Newly Registered Domain ({age_days} Days Old)",
+                    detail=f"RDAP registry records show '{reg_domain}' was created on {registered_on}. Most phishing campaigns use fresh domains under 30 days old.",
+                )
+            )
+        elif age_days < 90:
+            risk_score += 15
+            signals.append(
+                LinkSignal(
+                    code="YOUNG_DOMAIN",
+                    severity="MEDIUM",
+                    title=f"Recently Registered Domain ({age_days} Days Old)",
+                    detail=f"RDAP registry records show '{reg_domain}' was created on {registered_on}. Exercise caution before trusting unfamiliar sites.",
+                )
+            )
+
+    if tls_valid is False:
+        risk_score += 30
+        signals.append(
+            LinkSignal(
+                code="INVALID_TLS_CERTIFICATE",
+                severity="HIGH",
+                title="HTTPS Certificate Failed Validation",
+                detail="The destination server presented an expired, self-signed, or mismatched SSL/TLS certificate.",
+            )
+        )
+
+    risk_score = min(100, risk_score)
+    if risk_score >= 55:
+        verdict = "DANGEROUS"
+        summary = (
+            f"High-confidence phishing/scam link targeting {active_result.matched_brand}. Do NOT click or enter credentials."
+            if active_result.matched_brand
+            else "High-risk deceptive link detected via lexical and live intelligence checks. Do NOT open."
+        )
+    elif risk_score >= 20:
+        verdict = "SUSPICIOUS"
+        summary = "Suspicious indicators detected during live verification. Confirm with the sender via an official channel before opening."
+    else:
+        verdict = "SAFE"
+        summary = active_result.summary
+
+    telemetry = LiveLinkTelemetry(
+        dns_resolved=dns_resolved,
+        domain_age_days=age_days,
+        registered_on=registered_on,
+        tls_valid=tls_valid,
+        tls_issuer=tls_issuer,
+        redirect_chain=redirect_chain if len(redirect_chain) > 1 else [],
+        final_url=final_url if len(redirect_chain) > 1 else None,
+    )
+
+    return active_result.model_copy(
+        update={
+            "verdict": verdict,
+            "risk_score": risk_score,
+            "summary": summary,
+            "signals": signals,
+            "live_telemetry": telemetry,
+            "recommendations": _build_recommendations(
+                verdict, active_result.matched_brand, active_result.official_domain, telemetry
+            ),
+        }
     )

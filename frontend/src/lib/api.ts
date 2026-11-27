@@ -144,7 +144,15 @@ export interface LinkSignal {
   title: string;
   detail: string;
 }
-
+export interface LiveLinkTelemetry {
+  dns_resolved: boolean | null;
+  domain_age_days: number | null;
+  registered_on: string | null;
+  tls_valid: boolean | null;
+  tls_issuer: string | null;
+  redirect_chain: string[];
+  final_url: string | null;
+}
 export interface LinkCheckResponse {
   input_url: string;
   normalized_host: string;
@@ -156,6 +164,8 @@ export interface LinkCheckResponse {
   official_domain: string | null;
   character_diffs: CharacterDiff[];
   signals: LinkSignal[];
+  live_telemetry?: LiveLinkTelemetry | null;
+  recommendations?: string[];
 }
 
 export interface RemediateRequest {
