@@ -73,3 +73,58 @@ class ScanListItem(BaseModel):
     grade: str
     findings_count: int
     scanned_at: datetime
+class LinkCheckRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048, examples=["https://onlinesbl.com"])
+
+
+class CharacterDiff(BaseModel):
+    position: int
+    typed_char: str
+    expected_char: str
+    explanation: str
+
+
+class LinkSignal(BaseModel):
+    code: str
+    severity: str
+    title: str
+    detail: str
+
+
+class LinkCheckResponse(BaseModel):
+    input_url: str
+    normalized_host: str
+    decoded_host: str
+    verdict: str             # "SAFE" | "SUSPICIOUS" | "DANGEROUS" | "BLOCKED"
+    risk_score: int = Field(..., ge=0, le=100)
+    summary: str
+    matched_brand: Optional[str] = None
+    official_domain: Optional[str] = None
+    character_diffs: List[CharacterDiff]
+    signals: List[LinkSignal]
+
+
+class RemediateRequest(BaseModel):
+    url: str = Field(..., min_length=3, max_length=2048)
+    agent_key: str = Field(..., min_length=4, max_length=256)
+    approved: bool = Field(..., description="Explicit enterprise owner permission for remote patching.")
+    patches: List[str] = Field(..., min_length=1)
+    approved_by: str = Field(default="Enterprise Owner", max_length=120)
+    before_score: Optional[int] = Field(default=None, ge=0, le=100)
+
+
+class RemediateResponse(BaseModel):
+    domain: str
+    status: str
+    applied_patches: List[str]
+    manual_only_notes: List[str]
+    agent_timestamp: str
+    before_score: Optional[int] = None
+    after_score: int
+    verified_scan: ScanResponse
+
+
+class RollbackRequest(BaseModel):
+    url: str = Field(..., min_length=3, max_length=2048)
+    agent_key: str = Field(..., min_length=4, max_length=256)
+    approved: bool = Field(...)
