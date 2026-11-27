@@ -27,6 +27,7 @@ def test_catches_onlinesbl_lookalike():
 
 
 def test_catches_punycode_cyrillic_homograph():
+    # xn--pple-43d.com decodes to Cyrillic 'а' + 'pple.com'
     res = analyze_citizen_link("https://xn--pple-43d.com")
     assert res.verdict == "DANGEROUS"
     assert any(s.code == "IDN_HOMOGRAPH_ATTACK" for s in res.signals)
