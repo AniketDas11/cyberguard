@@ -12,17 +12,22 @@ import {
   FileText,
   Globe2,
   KeyRound,
+  Link2,
   LoaderCircle,
   LockKeyhole,
   Network,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Wifi,
   WifiOff,
+  Wrench,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 
+import { CitizenLinkShield } from "../components/CitizenLinkShield";
+import { RemoteRemediateModal } from "../components/RemoteRemediateModal";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -34,13 +39,15 @@ import {
   createScan,
   getRecentScans,
   getScan,
+  rollbackRemoteRemediation,
   type AuditFinding,
   type AuditModule,
   type AuditSeverity,
   type ModuleSummary,
+  type RemediateResponse,
   type ScanListItem,
   type ScanResponse,
-} from "@/lib/api";
+} from "../lib/api";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -65,8 +72,16 @@ export const Route = createFileRoute("/")({
 });
 
 type ApiStatus = "checking" | "connected" | "offline";
+type AppMode = "enterprise" | "citizen";
 type SeverityFilter = "ALL" | AuditSeverity;
 type PatchTab = "nginx" | "apache" | "dns";
+
+type RemediationVerification = {
+  response: RemediateResponse;
+  beforeScore: number;
+  agentKey: string;
+  targetUrl: string;
+};
 
 const modules: Array<{ key: AuditModule; title: string; icon: LucideIcon }> = [
   { key: "tls", title: "TLS / SSL", icon: LockKeyhole },
@@ -98,6 +113,7 @@ const patchTabs: Array<{ value: PatchTab; label: string; file: string }> = [
 ];
 
 function Index() {
+  const [mode, setMode] = useState<AppMode>("enterprise");
   const [target, setTarget] = useState("");
   const [authorized, setAuthorized] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
@@ -110,6 +126,11 @@ function Index() {
   const [filter, setFilter] = useState<SeverityFilter>("ALL");
   const [patchTab, setPatchTab] = useState<PatchTab>("nginx");
   const [notice, setNotice] = useState("");
+  const [isRemediateModalOpen, setIsRemediateModalOpen] = useState(false);
+  const [remediationVerification, setRemediationVerification] =
+    useState<RemediationVerification | null>(null);
+  const [isRollingBack, setIsRollingBack] = useState(false);
+  const [rollbackError, setRollbackError] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -161,6 +182,8 @@ function Index() {
       ? trimmedTarget
       : `https://${trimmedTarget}`;
     setScanError(null);
+    setRemediationVerification(null);
+    setRollbackError(null);
     setIsScanning(true);
     try {
       const result = await createScan(scanUrl, true);
@@ -182,6 +205,8 @@ function Index() {
   async function openSavedScan(item: ScanListItem) {
     setLoadingScanId(item.scan_id);
     setScanError(null);
+    setRemediationVerification(null);
+    setRollbackError(null);
     try {
       setAudit(await getScan(item.scan_id));
       setFilter("ALL");
@@ -194,6 +219,48 @@ function Index() {
       );
     } finally {
       setLoadingScanId(null);
+    }
+  }
+
+  function handleRemediationSuccess(remediateRes: RemediateResponse, agentKeyUsed: string) {
+    const beforeScore = remediateRes.before_score ?? audit?.score ?? remediateRes.after_score;
+    setAudit(remediateRes.verified_scan);
+    setFilter("ALL");
+    setPatchTab("nginx");
+    setIsRemediateModalOpen(false);
+    setRollbackError(null);
+    setRemediationVerification({
+      response: remediateRes,
+      beforeScore,
+      agentKey: agentKeyUsed,
+      targetUrl: remediateRes.verified_scan.normalized_url,
+    });
+    void refreshHistory();
+  }
+
+  async function handleRollback() {
+    if (!remediationVerification || isRollingBack) return;
+    setIsRollingBack(true);
+    setRollbackError(null);
+    try {
+      const rolledBackScan = await rollbackRemoteRemediation({
+        url: remediationVerification.targetUrl,
+        agent_key: remediationVerification.agentKey,
+        approved: true,
+      });
+      setAudit(rolledBackScan);
+      setFilter("ALL");
+      setPatchTab("nginx");
+      setRemediationVerification(null);
+      await refreshHistory();
+      setNotice("Patch rolled back and verified");
+      window.setTimeout(() => setNotice(""), 2800);
+    } catch (error) {
+      setRollbackError(
+        error instanceof Error ? error.message : "Could not roll back the applied patches.",
+      );
+    } finally {
+      setIsRollingBack(false);
     }
   }
 
@@ -235,206 +302,337 @@ function Index() {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 sm:gap-3">
-            <ApiConnectionStatus status={apiStatus} />
-            <Button
+
+          <div
+            className="inline-flex rounded-lg border border-border bg-muted/60 p-1"
+            role="tablist"
+            aria-label="CyberGuard mode switcher"
+          >
+            <button
               type="button"
-              variant="outline"
-              size="sm"
-              className="h-9 gap-2 px-3"
-              onClick={() => window.print()}
+              role="tab"
+              aria-selected={mode === "enterprise"}
+              onClick={() => setMode("enterprise")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                mode === "enterprise"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
             >
-              <FileText className="size-4" aria-hidden="true" />
-              <span className="hidden sm:inline">Export PDF Report</span>
-              <span className="sm:hidden">Export PDF</span>
-            </Button>
+              <ShieldCheck className="size-4" aria-hidden="true" />
+              Enterprise Auditor
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "citizen"}
+              onClick={() => setMode("citizen")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                mode === "citizen"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Link2 className="size-4" aria-hidden="true" />
+              Citizen Link Shield
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <ApiConnectionStatus status={apiStatus} />
+            {mode === "enterprise" ? (
+              <>
+                {audit ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-9 gap-2 bg-emerald-700 px-3.5 font-semibold text-white shadow-xs hover:bg-emerald-800"
+                    onClick={() => setIsRemediateModalOpen(true)}
+                  >
+                    <Wrench className="size-4" aria-hidden="true" />
+                    Auto-Fix Remotely
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 gap-2 px-3"
+                  onClick={() => window.print()}
+                >
+                  <FileText className="size-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Export PDF Report</span>
+                  <span className="sm:hidden">Export PDF</span>
+                </Button>
+              </>
+            ) : null}
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-[1440px] px-4 pb-12 pt-7 sm:px-6 sm:pt-9 lg:px-8">
-        <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="mb-1 text-xs font-semibold uppercase text-primary">Security workspace</p>
-            <h1 className="text-2xl font-bold sm:text-[28px]">Website audit overview</h1>
-          </div>
-          {audit ? (
-            <p className="text-sm text-muted-foreground">
-              Last audit{" "}
-              <span className="font-medium text-foreground">{formatDate(audit.scanned_at)}</span>
-            </p>
-          ) : null}
-        </div>
-
-        <form
-          className="scan-input mb-6 rounded-md border border-border bg-card p-4 shadow-sm sm:p-5"
-          onSubmit={handleScan}
-        >
-          <div className="mb-4 flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold">Start a security audit</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Passive checks only. An authorized owner must approve each audit.
-              </p>
-            </div>
-            <div className="hidden size-9 shrink-0 place-items-center rounded-md bg-secondary text-primary sm:grid">
-              <Activity className="size-4" aria-hidden="true" />
-            </div>
-          </div>
-          <div className="flex flex-col gap-3 sm:flex-row">
-            <label className="relative min-w-0 flex-1">
-              <Globe2
-                className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                type="text"
-                inputMode="url"
-                autoComplete="url"
-                value={target}
-                onChange={(event) => setTarget(event.target.value)}
-                placeholder="Enter domain, e.g. mybakery.in"
-                aria-label="Website domain to audit"
-                className="h-11 pl-10"
-              />
-            </label>
-            <Button
-              type="submit"
-              disabled={!canSubmitAudit(authorized, target, isScanning)}
-              className="h-11 shrink-0 px-5"
-            >
-              {isScanning ? (
-                <>
-                  <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                  Auditing website…
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="size-4" aria-hidden="true" />
-                  Run Security Audit
-                </>
-              )}
-            </Button>
-          </div>
-          <label className="mt-4 flex cursor-pointer items-start gap-2.5 text-sm leading-5 text-muted-foreground">
-            <Checkbox
-              id="audit-authorization"
-              checked={authorized}
-              onCheckedChange={(checked) => setAuthorized(checked === true)}
-              className="mt-0.5"
-            />
-            <span>
-              I own this domain or have explicit written authorization to run passive security
-              checks.
-            </span>
-          </label>
-
-          {scanError ? (
-            <div
-              className="mt-4 flex items-start gap-3 rounded-md border border-severity-high/30 bg-severity-high/5 p-3.5 text-sm"
-              role="alert"
-            >
-              <CircleAlert
-                className="mt-0.5 size-4 shrink-0 text-severity-high"
-                aria-hidden="true"
-              />
+        {mode === "citizen" ? (
+          <CitizenLinkShield />
+        ) : (
+          <>
+            <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
               <div>
-                <p className="font-semibold text-foreground">
-                  {scanError.status === 400 || scanError.status === 403
-                    ? "Audit request was blocked"
-                    : "The audit could not be completed"}
+                <p className="mb-1 text-xs font-semibold uppercase text-primary">
+                  Security workspace
                 </p>
-                <p className="mt-1 break-words text-muted-foreground">{scanError.message}</p>
+                <h1 className="text-2xl font-bold sm:text-[28px]">Website audit overview</h1>
               </div>
+              {audit ? (
+                <p className="text-sm text-muted-foreground">
+                  Last audit{" "}
+                  <span className="font-medium text-foreground">{formatDate(audit.scanned_at)}</span>
+                </p>
+              ) : null}
             </div>
-          ) : null}
 
-          {isScanning ? <ScanProgress /> : null}
-        </form>
-
-        <div className="workspace-grid grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_310px]">
-          <div className="min-w-0">
-            {audit ? (
-              <AuditReport
-                audit={audit}
-                filter={filter}
-                setFilter={setFilter}
-                findings={visibleFindings}
-                patchTab={patchTab}
-                setPatchTab={setPatchTab}
-                patchTabs={patchTabs}
-                patchText={activePatchText}
-                patchFilename={activePatch?.file ?? "patch.txt"}
-                onCopy={copyText}
-                onDownload={downloadPatch}
-              />
-            ) : (
-              <EmptyState onSelectTarget={setTarget} />
-            )}
-          </div>
-
-          <aside className="audit-sidebar rounded-md border border-border bg-card shadow-sm">
-            <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-4">
-              <div>
-                <h2 className="text-sm font-semibold">Recent audits</h2>
-                <p className="mt-1 text-xs text-muted-foreground">Your latest saved reports</p>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-8"
-                aria-label="Refresh recent audits"
-                title="Refresh recent audits"
-                onClick={() => void refreshHistory()}
+            {remediationVerification ? (
+              <div
+                className="mb-6 rounded-lg border border-emerald-300 bg-emerald-50 p-4 text-emerald-950 shadow-xs sm:p-5"
+                role="status"
+                aria-live="polite"
               >
-                <RefreshCw className="size-4" aria-hidden="true" />
-              </Button>
-            </div>
-            <div className="divide-y divide-border">
-              {recentScans.map((item) => (
-                <Button
-                  key={item.scan_id}
-                  type="button"
-                  variant="ghost"
-                  disabled={loadingScanId === item.scan_id}
-                  onClick={() => void openSavedScan(item)}
-                  className="h-auto w-full justify-start rounded-none px-4 py-3.5 text-left hover:bg-muted/70"
-                >
-                  <div className="flex w-full min-w-0 items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-foreground">
-                        {item.domain}
-                      </p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {formatDate(item.scanned_at)}
-                      </p>
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        {item.findings_count} {item.findings_count === 1 ? "finding" : "findings"}
-                      </p>
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CheckCircle2 className="size-5 shrink-0 text-emerald-700" aria-hidden="true" />
+                      <span className="text-sm font-bold text-emerald-900">
+                        Remote Remediation Verified
+                      </span>
+                      <span className="rounded-md bg-emerald-700 px-2.5 py-0.5 text-xs font-bold text-white">
+                        Before: {remediationVerification.beforeScore}/100 → After:{" "}
+                        {remediationVerification.response.after_score}/100
+                      </span>
                     </div>
-                    <span className={`grade-chip ${scoreClass(item.score)}`}>{item.grade}</span>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-emerald-900">
+                      <span>
+                        <strong>{remediationVerification.response.applied_patches.length}</strong>{" "}
+                        {remediationVerification.response.applied_patches.length === 1
+                          ? "patch"
+                          : "patches"}{" "}
+                        applied
+                      </span>
+                      <span>
+                        Agent timestamp:{" "}
+                        <span className="font-mono font-medium">
+                          {formatDate(remediationVerification.response.agent_timestamp)}
+                        </span>
+                      </span>
+                    </div>
                   </div>
-                </Button>
-              ))}
-              {recentScans.length === 0 ? (
-                <div className="px-4 py-7 text-center">
-                  <Clock3 className="mx-auto size-5 text-muted-foreground" aria-hidden="true" />
-                  <p className="mt-2 text-sm font-medium">No saved audits yet</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Completed reports will appear here.
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isRollingBack}
+                    onClick={() => void handleRollback()}
+                    className="no-print h-9 shrink-0 gap-2 border-emerald-400 bg-white text-emerald-900 hover:bg-emerald-100"
+                  >
+                    {isRollingBack ? (
+                      <>
+                        <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                        Rolling back...
+                      </>
+                    ) : (
+                      <>
+                        <RotateCcw className="size-4" aria-hidden="true" />
+                        Rollback Patch
+                      </>
+                    )}
+                  </Button>
+                </div>
+                {rollbackError ? (
+                  <p className="mt-2 text-xs font-medium text-red-700" role="alert">
+                    {rollbackError}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            <form
+              className="scan-input mb-6 rounded-md border border-border bg-card p-4 shadow-sm sm:p-5"
+              onSubmit={handleScan}
+            >
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold">Start a security audit</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Passive checks only. An authorized owner must approve each audit.
                   </p>
                 </div>
+                <div className="hidden size-9 shrink-0 place-items-center rounded-md bg-secondary text-primary sm:grid">
+                  <Activity className="size-4" aria-hidden="true" />
+                </div>
+              </div>
+              <div className="flex flex-col gap-3 sm:flex-row">
+                <label className="relative min-w-0 flex-1">
+                  <Globe2
+                    className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    type="text"
+                    inputMode="url"
+                    autoComplete="url"
+                    value={target}
+                    onChange={(event) => setTarget(event.target.value)}
+                    placeholder="Enter domain, e.g. mybakery.in"
+                    aria-label="Website domain to audit"
+                    className="h-11 pl-10"
+                  />
+                </label>
+                <Button
+                  type="submit"
+                  disabled={!canSubmitAudit(authorized, target, isScanning)}
+                  className="h-11 shrink-0 px-5"
+                >
+                  {isScanning ? (
+                    <>
+                      <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                      Auditing website…
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="size-4" aria-hidden="true" />
+                      Run Security Audit
+                    </>
+                  )}
+                </Button>
+              </div>
+              <label className="mt-4 flex cursor-pointer items-start gap-2.5 text-sm leading-5 text-muted-foreground">
+                <Checkbox
+                  id="audit-authorization"
+                  checked={authorized}
+                  onCheckedChange={(checked) => setAuthorized(checked === true)}
+                  className="mt-0.5"
+                />
+                <span>
+                  I own this domain or have explicit written authorization to run passive security
+                  checks.
+                </span>
+              </label>
+
+              {scanError ? (
+                <div
+                  className="mt-4 flex items-start gap-3 rounded-md border border-severity-high/30 bg-severity-high/5 p-3.5 text-sm"
+                  role="alert"
+                >
+                  <CircleAlert
+                    className="mt-0.5 size-4 shrink-0 text-severity-high"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <p className="font-semibold text-foreground">
+                      {scanError.status === 400 || scanError.status === 403
+                        ? "Audit request was blocked"
+                        : "The audit could not be completed"}
+                    </p>
+                    <p className="mt-1 break-words text-muted-foreground">{scanError.message}</p>
+                  </div>
+                </div>
               ) : null}
-              {historyUnavailable ? (
-                <p className="px-4 py-3 text-xs text-severity-high" role="status">
-                  Audit history is unavailable. Check the service connection and refresh.
-                </p>
-              ) : null}
+
+              {isScanning ? <ScanProgress /> : null}
+            </form>
+
+            <div className="workspace-grid grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_310px]">
+              <div className="min-w-0">
+                {audit ? (
+                  <AuditReport
+                    audit={audit}
+                    filter={filter}
+                    setFilter={setFilter}
+                    findings={visibleFindings}
+                    patchTab={patchTab}
+                    setPatchTab={setPatchTab}
+                    patchTabs={patchTabs}
+                    patchText={activePatchText}
+                    patchFilename={activePatch?.file ?? "patch.txt"}
+                    onCopy={copyText}
+                    onDownload={downloadPatch}
+                  />
+                ) : (
+                  <EmptyState onSelectTarget={setTarget} />
+                )}
+              </div>
+
+              <aside className="audit-sidebar rounded-md border border-border bg-card shadow-sm">
+                <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-4">
+                  <div>
+                    <h2 className="text-sm font-semibold">Recent audits</h2>
+                    <p className="mt-1 text-xs text-muted-foreground">Your latest saved reports</p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8"
+                    aria-label="Refresh recent audits"
+                    title="Refresh recent audits"
+                    onClick={() => void refreshHistory()}
+                  >
+                    <RefreshCw className="size-4" aria-hidden="true" />
+                  </Button>
+                </div>
+                <div className="divide-y divide-border">
+                  {recentScans.map((item) => (
+                    <Button
+                      key={item.scan_id}
+                      type="button"
+                      variant="ghost"
+                      disabled={loadingScanId === item.scan_id}
+                      onClick={() => void openSavedScan(item)}
+                      className="h-auto w-full justify-start rounded-none px-4 py-3.5 text-left hover:bg-muted/70"
+                    >
+                      <div className="flex w-full min-w-0 items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-foreground">
+                            {item.domain}
+                          </p>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {formatDate(item.scanned_at)}
+                          </p>
+                          <p className="mt-2 text-xs text-muted-foreground">
+                            {item.findings_count}{" "}
+                            {item.findings_count === 1 ? "finding" : "findings"}
+                          </p>
+                        </div>
+                        <span className={`grade-chip ${scoreClass(item.score)}`}>{item.grade}</span>
+                      </div>
+                    </Button>
+                  ))}
+                  {recentScans.length === 0 ? (
+                    <div className="px-4 py-7 text-center">
+                      <Clock3 className="mx-auto size-5 text-muted-foreground" aria-hidden="true" />
+                      <p className="mt-2 text-sm font-medium">No saved audits yet</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Completed reports will appear here.
+                      </p>
+                    </div>
+                  ) : null}
+                  {historyUnavailable ? (
+                    <p className="px-4 py-3 text-xs text-severity-high" role="status">
+                      Audit history is unavailable. Check the service connection and refresh.
+                    </p>
+                  ) : null}
+                </div>
+              </aside>
             </div>
-          </aside>
-        </div>
+          </>
+        )}
       </main>
+
+      {isRemediateModalOpen && audit ? (
+        <RemoteRemediateModal
+          scan={audit}
+          onClose={() => setIsRemediateModalOpen(false)}
+          onSuccess={handleRemediationSuccess}
+        />
+      ) : null}
 
       {notice ? (
         <div className="copy-notice" role="status" aria-live="polite">
