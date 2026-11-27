@@ -131,3 +131,102 @@ export function getRecentScans(): Promise<ScanListItem[]> {
 export function getScan(scanId: number): Promise<ScanResponse> {
   return request<ScanResponse>(`/api/v1/scans/${scanId}`);
 }
+export interface CharacterDiff {
+  position: number;
+  typed_char: string;
+  expected_char: string;
+  explanation: string;
+}
+
+export interface LinkSignal {
+  code: string;
+  severity: string;
+  title: string;
+  detail: string;
+}
+
+export interface LinkCheckResponse {
+  input_url: string;
+  normalized_host: string;
+  decoded_host: string;
+  verdict: "SAFE" | "SUSPICIOUS" | "DANGEROUS" | "BLOCKED";
+  risk_score: number;
+  summary: string;
+  matched_brand: string | null;
+  official_domain: string | null;
+  character_diffs: CharacterDiff[];
+  signals: LinkSignal[];
+}
+
+export interface RemediateRequest {
+  url: string;
+  agent_key: string;
+  approved: boolean;
+  patches: string[];
+  approved_by?: string;
+  before_score?: number | null;
+}
+
+export interface RemediateResponse {
+  domain: string;
+  status: string;
+  applied_patches: string[];
+  manual_only_notes: string[];
+  agent_timestamp: string;
+  before_score: number | null;
+  after_score: number;
+  verified_scan: ScanResponse;
+}
+
+export interface RollbackRequest {
+  url: string;
+  agent_key: string;
+  approved: boolean;
+}
+
+const DUAL_MODE_API_BASE =
+  (import.meta.env["VITE_API_BASE_URL"] as string | undefined)?.replace(/\/+$/, "") ||
+  "http://127.0.0.1:8000";
+
+export async function checkCitizenLink(url: string): Promise<LinkCheckResponse> {
+  const res = await fetch(`${DUAL_MODE_API_BASE}/api/v1/check-link`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Link check failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function applyRemoteRemediation(
+  payload: RemediateRequest
+): Promise<RemediateResponse> {
+  const res = await fetch(`${DUAL_MODE_API_BASE}/api/v1/remediate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Remote remediation failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function rollbackRemoteRemediation(
+  payload: RollbackRequest
+): Promise<ScanResponse> {
+  const res = await fetch(`${DUAL_MODE_API_BASE}/api/v1/rollback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Rollback failed (${res.status})`);
+  }
+  return res.json();
+}
