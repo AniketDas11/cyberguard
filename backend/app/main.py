@@ -208,7 +208,11 @@ async def run_security_scan(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Explicit domain ownership or scanning authorization is required.",
         )
-
+    if current_user and current_user.role != "enterprise":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Role-based access denied: Enterprise website auditing requires an Enterprise account.",
+        )
     # 1. SSRF Gatekeeper
     try:
         target = await asyncio.to_thread(validate_target_url, payload.url)

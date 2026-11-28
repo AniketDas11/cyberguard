@@ -40,7 +40,11 @@ const VERDICT_STYLES: Record<
     },
 };
 
-export const CitizenLinkShield: React.FC = () => {
+interface CitizenLinkShieldProps {
+    variant?: "citizen" | "enterprise";
+}
+
+export const CitizenLinkShield: React.FC<CitizenLinkShieldProps> = ({ variant = "citizen" }) => {
     const [url, setUrl] = useState("");
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -75,7 +79,9 @@ export const CitizenLinkShield: React.FC = () => {
             <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
                 <div className="mb-4">
                     <span className="inline-block rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-                        Zero-Touch Citizen Protection
+                        {variant === "enterprise"
+                            ? "Quick Link Checker"
+                            : "Zero-Touch Citizen Protection"}
                     </span>
                     <h2 className="mt-2 text-2xl font-bold text-slate-900">
                         Verify Any Suspicious Link Before Clicking

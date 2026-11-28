@@ -16,7 +16,6 @@ import {
   Link2,
   LoaderCircle,
   LockKeyhole,
-  LogIn,
   LogOut,
   Network,
   RefreshCw,
@@ -125,7 +124,7 @@ const patchTabs: Array<{ value: PatchTab; label: string; file: string }> = [
 ];
 
 function Index() {
-  const [mode, setMode] = useState<AppMode>("enterprise");
+  const [activeMode, setActiveMode] = useState<AppMode>("enterprise");
   const [target, setTarget] = useState("");
   const [authorized, setAuthorized] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
@@ -143,8 +142,8 @@ function Index() {
     useState<RemediationVerification | null>(null);
   const [isRollingBack, setIsRollingBack] = useState(false);
   const [rollbackError, setRollbackError] = useState<string | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isActivityModalOpen, setIsActivityModalOpen] = useState(false);
   const [activityData, setActivityData] = useState<UserActivitySummary | null>(null);
   const [activityLoading, setActivityLoading] = useState(false);
@@ -169,14 +168,24 @@ function Index() {
       .catch(() => {
         if (mounted) setHistoryUnavailable(true);
       });
-    if (getAuthToken()) {
+
+    const token = getAuthToken();
+    if (!token) {
+      setAuthChecking(false);
+    } else {
       void getCurrentUser()
         .then((user) => {
-          if (mounted) setCurrentUser(user);
+          if (mounted) {
+            setCurrentUser(user);
+            setActiveMode(user.role === "enterprise" ? "enterprise" : "citizen");
+          }
         })
         .catch(() => {
           clearAuthToken();
           if (mounted) setCurrentUser(null);
+        })
+        .finally(() => {
+          if (mounted) setAuthChecking(false);
         });
     }
     return () => {
@@ -294,8 +303,7 @@ function Index() {
 
   function handleAuthSuccess(auth: AuthResponse) {
     setCurrentUser(auth.user);
-    setIsAuthModalOpen(false);
-    setMode(auth.user.role === "enterprise" ? "enterprise" : "citizen");
+    setActiveMode(auth.user.role === "enterprise" ? "enterprise" : "citizen");
     setNotice(`Signed in as ${auth.user.full_name}`);
     window.setTimeout(() => setNotice(""), 2400);
   }
@@ -305,6 +313,7 @@ function Index() {
     setCurrentUser(null);
     setIsActivityModalOpen(false);
     setActivityData(null);
+    setIsRemediateModalOpen(false);
     setNotice("Signed out");
     window.setTimeout(() => setNotice(""), 2400);
   }
@@ -348,6 +357,33 @@ function Index() {
   const activePatch = patchTabs.find((item) => item.value === patchTab);
   const activePatchText = audit?.patch_bundle[patchTab] ?? "";
 
+  if (authChecking) {
+    return (
+      <div
+        className="flex min-h-screen items-center justify-center bg-background px-4 text-foreground"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-border bg-card px-8 py-7 text-center shadow-sm">
+          <div className="grid size-11 place-items-center rounded-md bg-primary text-primary-foreground">
+            <ShieldCheck className="size-5" aria-hidden="true" />
+          </div>
+          <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <LoaderCircle className="size-4 animate-spin text-primary" aria-hidden="true" />
+            <span>Verifying CyberGuard session...</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return <AuthModal standalone onAuthSuccess={handleAuthSuccess} />;
+  }
+
+  const isEnterprise = currentUser.role === "enterprise";
+  const effectiveMode: AppMode = isEnterprise ? activeMode : "citizen";
+
   return (
     <div className="min-h-screen bg-background text-foreground">
       <header className="topbar no-print border-b border-border bg-background">
@@ -364,44 +400,46 @@ function Index() {
             </div>
           </div>
 
-          <div
-            className="inline-flex rounded-lg border border-border bg-muted/60 p-1"
-            role="tablist"
-            aria-label="CyberGuard mode switcher"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "enterprise"}
-              onClick={() => setMode("enterprise")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition sm:text-sm ${
-                mode === "enterprise"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+          {isEnterprise ? (
+            <div
+              className="inline-flex rounded-lg border border-border bg-muted/60 p-1"
+              role="tablist"
+              aria-label="CyberGuard mode switcher"
             >
-              <ShieldCheck className="size-4" aria-hidden="true" />
-              Enterprise Auditor
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "citizen"}
-              onClick={() => setMode("citizen")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition sm:text-sm ${
-                mode === "citizen"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Link2 className="size-4" aria-hidden="true" />
-              Citizen Link Shield
-            </button>
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === "enterprise"}
+                onClick={() => setActiveMode("enterprise")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                  effectiveMode === "enterprise"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <ShieldCheck className="size-4" aria-hidden="true" />
+                Enterprise Auditor
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === "citizen"}
+                onClick={() => setActiveMode("citizen")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                  effectiveMode === "citizen"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Link2 className="size-4" aria-hidden="true" />
+                Link Checker
+              </button>
+            </div>
+          ) : null}
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <ApiConnectionStatus status={apiStatus} />
-            {mode === "enterprise" ? (
+            {isEnterprise && effectiveMode === "enterprise" ? (
               <>
                 {audit ? (
                   <Button
@@ -428,61 +466,50 @@ function Index() {
               </>
             ) : null}
 
-            {currentUser ? (
-              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                  <UserCheck className="size-3.5 text-primary" aria-hidden="true" />
-                  <span className="max-w-[130px] truncate">{currentUser.full_name}</span>
-                </span>
-                <span
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                    currentUser.role === "enterprise"
-                      ? "bg-emerald-100 text-emerald-800"
-                      : "bg-blue-100 text-blue-800"
-                  }`}
-                >
-                  {currentUser.role.toUpperCase()}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 gap-1 px-2 text-xs"
-                  onClick={() => void openActivityModal()}
-                >
-                  <History className="size-3.5" aria-hidden="true" />
-                  My Activity
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-                  onClick={handleSignOut}
-                >
-                  <LogOut className="size-3.5" aria-hidden="true" />
-                  Sign Out
-                </Button>
-              </div>
-            ) : (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <UserCheck className="size-3.5 text-primary" aria-hidden="true" />
+                <span className="max-w-[130px] truncate">{currentUser.full_name}</span>
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                  currentUser.role === "enterprise"
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-blue-100 text-blue-800"
+                }`}
+              >
+                {currentUser.role.toUpperCase()}
+              </span>
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="sm"
-                className="h-9 gap-1.5 px-3"
-                onClick={() => setIsAuthModalOpen(true)}
+                className="h-7 gap-1 px-2 text-xs"
+                onClick={() => void openActivityModal()}
               >
-                <LogIn className="size-4" aria-hidden="true" />
-                Sign In
+                <History className="size-3.5" aria-hidden="true" />
+                My Activity
               </Button>
-            )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                onClick={handleSignOut}
+              >
+                <LogOut className="size-3.5" aria-hidden="true" />
+                Sign Out
+              </Button>
+            </div>
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-[1440px] px-4 pb-12 pt-7 sm:px-6 sm:pt-9 lg:px-8">
-        {mode === "citizen" ? (
+        {!isEnterprise ? (
           <CitizenLinkShield />
+        ) : effectiveMode === "citizen" ? (
+          <CitizenLinkShield variant="enterprise" />
         ) : (
           <>
             <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
@@ -736,18 +763,11 @@ function Index() {
         )}
       </main>
 
-      {isRemediateModalOpen && audit ? (
+      {isEnterprise && isRemediateModalOpen && audit ? (
         <RemoteRemediateModal
           scan={audit}
           onClose={() => setIsRemediateModalOpen(false)}
           onSuccess={handleRemediationSuccess}
-        />
-      ) : null}
-
-      {isAuthModalOpen ? (
-        <AuthModal
-          onClose={() => setIsAuthModalOpen(false)}
-          onAuthSuccess={handleAuthSuccess}
         />
       ) : null}
 
