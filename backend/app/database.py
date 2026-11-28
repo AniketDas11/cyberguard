@@ -2,7 +2,7 @@ import os
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
-
+from sqlalchemy import inspect, text
 load_dotenv()
 
 
@@ -47,3 +47,9 @@ def init_db() -> None:
     """Create all ORM tables if they do not already exist."""
     from app import models  # noqa: F401 — ensure models register on Base.metadata
     Base.metadata.create_all(bind=engine)
+    inspector = inspect(engine)
+    if inspector.has_table("scans"):
+        existing_cols = {col["name"] for col in inspector.get_columns("scans")}
+        if "user_id" not in existing_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE scans ADD COLUMN user_id INTEGER"))

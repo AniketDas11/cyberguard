@@ -80,10 +80,11 @@ app.add_middleware(
 )
 
 
-def _save_scan_to_db(response: ScanResponse) -> int:
+def _save_scan_to_db(response: ScanResponse, user_id: int | None = None) -> int:
     """Persist a completed ScanResponse and its child findings inside one atomic DB transaction."""
     with SessionLocal() as db:
         record = ScanRecord(
+            user_id=user_id,
             domain=response.domain,
             normalized_url=response.normalized_url,
             resolved_ip=response.resolved_ip,
@@ -129,12 +130,16 @@ def _to_user_profile(user: UserRecord) -> UserProfile:
     )
 
 
-def _list_recent_scans(limit: int) -> List[ScanListItem]:
+def _list_recent_scans(limit: int, user_id: int | None = None) -> List[ScanListItem]:
     with SessionLocal() as db:
+        query = db.query(ScanRecord).options(selectinload(ScanRecord.findings))
+        if user_id is not None:
+            query = query.filter(ScanRecord.user_id == user_id)
+        else:
+            query = query.filter(ScanRecord.user_id.is_(None))
+
         rows = (
-            db.query(ScanRecord)
-            .options(selectinload(ScanRecord.findings))
-            .order_by(desc(ScanRecord.scanned_at), desc(ScanRecord.id))
+            query.order_by(desc(ScanRecord.scanned_at), desc(ScanRecord.id))
             .limit(limit)
             .all()
         )
@@ -151,14 +156,19 @@ def _list_recent_scans(limit: int) -> List[ScanListItem]:
         ]
 
 
-def _get_scan_by_id(scan_id: int) -> ScanResponse | None:
+def _get_scan_by_id(scan_id: int, user_id: int | None = None) -> ScanResponse | None:
     with SessionLocal() as db:
-        row = (
+        query = (
             db.query(ScanRecord)
             .options(selectinload(ScanRecord.findings))
             .filter(ScanRecord.id == scan_id)
-            .first()
         )
+        if user_id is not None:
+            query = query.filter(ScanRecord.user_id == user_id)
+        else:
+            query = query.filter(ScanRecord.user_id.is_(None))
+
+        row = query.first()
         if not row:
             return None
 
@@ -246,7 +256,9 @@ async def run_security_scan(
     )
 
     # 5. Persist scan history and log user activity off the event loop
-    scan_id = await asyncio.to_thread(_save_scan_to_db, response)
+    scan_id = await asyncio.to_thread(
+    _save_scan_to_db, response, current_user.id if current_user else None
+)
     await asyncio.to_thread(
         log_user_activity,
         current_user.id if current_user else None,
@@ -260,15 +272,23 @@ async def run_security_scan(
 
 
 @app.get("/api/v1/scans", response_model=List[ScanListItem], tags=["Audits"])
-async def list_scans(limit: int = Query(default=10, ge=1, le=50)):
-    """Return recent saved scan summaries for the dashboard history sidebar."""
-    return await asyncio.to_thread(_list_recent_scans, limit)
+async def list_scans(
+    limit: int = Query(default=10, ge=1, le=50),
+    current_user: UserRecord | None = Depends(get_optional_current_user),
+):
+    """Return recent saved scan summaries scoped strictly to the signed-in user."""
+    user_id = current_user.id if current_user else None
+    return await asyncio.to_thread(_list_recent_scans, limit, user_id)
 
 
 @app.get("/api/v1/scans/{scan_id}", response_model=ScanResponse, tags=["Audits"])
-async def get_scan_detail(scan_id: int):
-    """Retrieve a complete saved audit report including findings and generated patches."""
-    result = await asyncio.to_thread(_get_scan_by_id, scan_id)
+async def get_scan_detail(
+    scan_id: int,
+    current_user: UserRecord | None = Depends(get_optional_current_user),
+):
+    """Retrieve a complete saved audit report only if it belongs to the signed-in user."""
+    user_id = current_user.id if current_user else None
+    result = await asyncio.to_thread(_get_scan_by_id, scan_id, user_id)
     if not result:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -375,7 +395,9 @@ async def remediate_target(
         findings=enriched_findings,
         patch_bundle=patch_bundle,
     )
-    scan_id = await asyncio.to_thread(_save_scan_to_db, verified)
+    scan_id = await asyncio.to_thread(
+    _save_scan_to_db, verified, current_user.id if current_user else None
+)
     verified = verified.model_copy(update={"scan_id": scan_id})
 
     applied_patches = agent_data.get("applied_patches", payload.patches)
@@ -473,7 +495,9 @@ async def rollback_target(
         findings=enriched_findings,
         patch_bundle=patch_bundle,
     )
-    scan_id = await asyncio.to_thread(_save_scan_to_db, verified)
+    scan_id = await asyncio.to_thread(
+    _save_scan_to_db, verified, current_user.id if current_user else None
+)
     verified = verified.model_copy(update={"scan_id": scan_id})
 
     await asyncio.to_thread(

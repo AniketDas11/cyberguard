@@ -9,6 +9,7 @@ class ScanRecord(Base):
     __tablename__ = "scans"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True)
     domain: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
     normalized_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     resolved_ip: Mapped[str] = mapped_column(String(64), nullable=False)

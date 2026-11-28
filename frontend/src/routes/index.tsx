@@ -158,16 +158,6 @@ function Index() {
       .catch(() => {
         if (mounted) setApiStatus("offline");
       });
-    void getRecentScans()
-      .then((items) => {
-        if (mounted) {
-          setRecentScans(items);
-          setHistoryUnavailable(false);
-        }
-      })
-      .catch(() => {
-        if (mounted) setHistoryUnavailable(true);
-      });
 
     const token = getAuthToken();
     if (!token) {
@@ -193,6 +183,38 @@ function Index() {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    setAudit(null);
+    setRecentScans([]);
+    setRemediationVerification(null);
+    setRollbackError(null);
+    setScanError(null);
+    setHistoryUnavailable(false);
+    setIsRemediateModalOpen(false);
+
+    if (currentUser?.role !== "enterprise") {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void getRecentScans()
+      .then((items) => {
+        if (!cancelled) {
+          setRecentScans(items);
+          setHistoryUnavailable(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHistoryUnavailable(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, currentUser?.role]);
+
   const visibleFindings = useMemo(() => {
     if (!audit) return [];
     return filter === "ALL"
@@ -201,6 +223,7 @@ function Index() {
   }, [audit, filter]);
 
   async function refreshHistory() {
+    if (currentUser?.role !== "enterprise") return;
     try {
       const items = await getRecentScans();
       setRecentScans(items);
@@ -302,6 +325,12 @@ function Index() {
   }
 
   function handleAuthSuccess(auth: AuthResponse) {
+    setAudit(null);
+    setRecentScans([]);
+    setRemediationVerification(null);
+    setRollbackError(null);
+    setScanError(null);
+    setHistoryUnavailable(false);
     setCurrentUser(auth.user);
     setActiveMode(auth.user.role === "enterprise" ? "enterprise" : "citizen");
     setNotice(`Signed in as ${auth.user.full_name}`);
@@ -311,6 +340,12 @@ function Index() {
   function handleSignOut() {
     clearAuthToken();
     setCurrentUser(null);
+    setAudit(null);
+    setRecentScans([]);
+    setRemediationVerification(null);
+    setRollbackError(null);
+    setScanError(null);
+    setHistoryUnavailable(false);
     setIsActivityModalOpen(false);
     setActivityData(null);
     setIsRemediateModalOpen(false);
